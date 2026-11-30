@@ -13,7 +13,7 @@ import (
 	"VLX_ChatBridge/internal/modules/chatflow/database"
 	"VLX_ChatBridge/internal/modules/chatflow/websocket"
 
-	"github.com/DATA-DOG/go-sqlmock"
+	_ "github.com/mattn/go-sqlite3"
 	"go.uber.org/zap"
 )
 
@@ -26,33 +26,52 @@ func (m *mockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return m.roundTripFunc(req), nil
 }
 
-// setupTestDB creates a mock database connection
-func setupTestDB(t *testing.T) (*database.DB, sqlmock.Sqlmock) {
-	db, mock, err := sqlmock.New()
+// setupTestDB creates an in-memory sqlite database connection
+func setupTestDB(t *testing.T) *database.DB {
+	t.Helper()
+	sqlDB, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
-		t.Fatalf("Failed to create mock DB: %v", err)
+		t.Fatalf("Failed to create in-memory DB: %v", err)
+	}
+	t.Cleanup(func() { sqlDB.Close() })
+
+	_, err = sqlDB.Exec(`
+		CREATE TABLE twitch_credentials (
+			user_id TEXT PRIMARY KEY,
+			access_token TEXT NOT NULL,
+			refresh_token TEXT NOT NULL,
+			expires_at DATETIME NOT NULL
+		);
+		CREATE TABLE twitch_subscriptions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at DATETIME NOT NULL
+		);
+	`)
+	if err != nil {
+		t.Fatalf("Failed to init schema: %v", err)
 	}
 
 	logger := zap.NewNop()
-	return database.ExportedForTesting(db, logger), mock
+	return database.ExportedForTesting(sqlDB, logger)
 }
 
 func TestNewClient_Success(t *testing.T) {
-	// 1. Setup mock DB
-	db, mock := setupTestDB(t)
+	db := setupTestDB(t)
+	if err := db.UpsertTwitchCredentials(&database.TwitchCredentials{
+		UserID:       "mock_user_id",
+		AccessToken:  "db_token",
+		RefreshToken: "db_refresh",
+		ExpiresAt:    time.Now().Add(1 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
 
-	// Expectations for user token check
-	mock.ExpectQuery("^SELECT access_token, refresh_token, expires_at FROM twitch_credentials WHERE user_id = \\?$").
-		WithArgs("mock_user_id").
-		WillReturnRows(sqlmock.NewRows([]string{"access_token", "refresh_token", "expires_at"}).
-			AddRow("db_token", "db_refresh", time.Now().Add(1*time.Hour)))
-
-	// 2. Setup mock HTTP Client for Helix
 	http.DefaultClient.Transport = &mockTransport{
 		roundTripFunc: func(req *http.Request) *http.Response {
 			urlStr := req.URL.String()
-
-			// Mock App Access Token request
 			if strings.Contains(urlStr, "oauth2/token") {
 				return &http.Response{
 					StatusCode: 200,
@@ -60,8 +79,6 @@ func TestNewClient_Success(t *testing.T) {
 					Header:     make(http.Header),
 				}
 			}
-
-			// Mock GetUsers request
 			if strings.Contains(urlStr, "helix/users") {
 				return &http.Response{
 					StatusCode: 200,
@@ -69,23 +86,20 @@ func TestNewClient_Success(t *testing.T) {
 					Header:     make(http.Header),
 				}
 			}
-
 			t.Fatalf("Unexpected request: %s", urlStr)
 			return nil
 		},
 	}
-	defer func() { http.DefaultClient.Transport = nil }() // reset
+	defer func() { http.DefaultClient.Transport = nil }()
 
-	// 3. Setup dependencies
 	cfg := config.TwitchConfig{
 		ClientID:     "mock_client_id",
 		ClientSecret: "mock_client_secret",
 	}
 	logger := zap.NewNop()
 	hub := websocket.NewHub(logger)
-	go hub.Run() // Start hub to prevent deadlocks if messages are sent
+	go hub.Run()
 
-	// 4. Call NewClient
 	client, err := NewClient(&config.Config{Twitch: cfg}, []string{"test_channel"}, "http://localhost", hub, db, logger)
 	if err != nil {
 		t.Fatalf("Expected no error, got %v", err)
@@ -93,14 +107,10 @@ func TestNewClient_Success(t *testing.T) {
 	if client == nil {
 		t.Fatal("Expected client, got nil")
 	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
-	}
 }
 
 func TestNewClient_AppTokenFailure(t *testing.T) {
-	db, _ := setupTestDB(t)
+	db := setupTestDB(t)
 
 	http.DefaultClient.Transport = &mockTransport{
 		roundTripFunc: func(req *http.Request) *http.Response {
@@ -133,7 +143,7 @@ func TestNewClient_AppTokenFailure(t *testing.T) {
 }
 
 func TestNewClient_EmptyChannels(t *testing.T) {
-	db, _ := setupTestDB(t)
+	db := setupTestDB(t)
 
 	http.DefaultClient.Transport = &mockTransport{
 		roundTripFunc: func(req *http.Request) *http.Response {
@@ -166,12 +176,7 @@ func TestNewClient_EmptyChannels(t *testing.T) {
 }
 
 func TestNewClient_FallbackToken(t *testing.T) {
-	db, mock := setupTestDB(t)
-
-	// User not found in DB
-	mock.ExpectQuery("^SELECT access_token, refresh_token, expires_at FROM twitch_credentials WHERE user_id = \\?$").
-		WithArgs("mock_user_id").
-		WillReturnError(sql.ErrNoRows)
+	db := setupTestDB(t)
 
 	http.DefaultClient.Transport = &mockTransport{
 		roundTripFunc: func(req *http.Request) *http.Response {
@@ -203,8 +208,8 @@ func TestNewClient_FallbackToken(t *testing.T) {
 	defer func() { http.DefaultClient.Transport = nil }()
 
 	cfg := config.TwitchConfig{
-		ClientID:        "mock",
-		ClientSecret:    "mock",
+		ClientID:     "mock",
+		ClientSecret: "mock",
 	}
 	logger := zap.NewNop()
 	hub := websocket.NewHub(logger)
@@ -217,19 +222,10 @@ func TestNewClient_FallbackToken(t *testing.T) {
 	if client == nil {
 		t.Fatal("Expected client, got nil")
 	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
-	}
 }
 
 func TestNewClient_InvalidToken(t *testing.T) {
-	db, mock := setupTestDB(t)
-
-	// User not found in DB
-	mock.ExpectQuery("^SELECT access_token, refresh_token, expires_at FROM twitch_credentials WHERE user_id = \\?$").
-		WithArgs("mock_user_id").
-		WillReturnError(sql.ErrNoRows)
+	db := setupTestDB(t)
 
 	http.DefaultClient.Transport = &mockTransport{
 		roundTripFunc: func(req *http.Request) *http.Response {
@@ -253,7 +249,6 @@ func TestNewClient_InvalidToken(t *testing.T) {
 	}
 	defer func() { http.DefaultClient.Transport = nil }()
 
-	// Empty UserAccessToken -> falls back but fails as no config token exists
 	cfg := config.TwitchConfig{ClientID: "mock", ClientSecret: "mock"}
 	logger := zap.NewNop()
 	hub := websocket.NewHub(logger)
@@ -261,20 +256,15 @@ func TestNewClient_InvalidToken(t *testing.T) {
 
 	client, err := NewClient(&config.Config{Twitch: cfg}, []string{"test_channel"}, "http://localhost", hub, db, logger)
 	if err != nil {
-		// NewClient does NOT return an error here, it just logs a warning
 		t.Fatalf("Expected no error (it logs a warning), got %v", err)
 	}
 	if client == nil {
 		t.Fatal("Expected client, got nil")
 	}
-
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
-	}
 }
 
 func TestNewClient_UserResolveFailure(t *testing.T) {
-	db, _ := setupTestDB(t)
+	db := setupTestDB(t)
 
 	http.DefaultClient.Transport = &mockTransport{
 		roundTripFunc: func(req *http.Request) *http.Response {
@@ -287,7 +277,6 @@ func TestNewClient_UserResolveFailure(t *testing.T) {
 				}
 			}
 			if strings.Contains(urlStr, "helix/users") {
-				// Return an empty data array to simulate missing user
 				return &http.Response{
 					StatusCode: 200,
 					Body:       io.NopCloser(bytes.NewBufferString(`{"data": []}`)),
@@ -314,24 +303,20 @@ func TestNewClient_UserResolveFailure(t *testing.T) {
 }
 
 func TestNewClient_TokenRefresh(t *testing.T) {
-	db, mock := setupTestDB(t)
-
-	// User token is found in DB, but it's expired
-	mock.ExpectQuery("^SELECT access_token, refresh_token, expires_at FROM twitch_credentials WHERE user_id = \\?$").
-		WithArgs("mock_user_id").
-		WillReturnRows(sqlmock.NewRows([]string{"access_token", "refresh_token", "expires_at"}).
-			AddRow("expired_token", "refresh_token_123", time.Now().Add(-1*time.Hour)))
-
-	// It should then update the DB with the refreshed token
-	mock.ExpectExec("^INSERT INTO twitch_credentials").
-		WithArgs("mock_user_id", "new_access_token", "new_refresh_token", sqlmock.AnyArg()).
-		WillReturnResult(sqlmock.NewResult(1, 1))
+	db := setupTestDB(t)
+	if err := db.UpsertTwitchCredentials(&database.TwitchCredentials{
+		UserID:       "mock_user_id",
+		AccessToken:  "expired_token",
+		RefreshToken: "refresh_token_123",
+		ExpiresAt:    time.Now().Add(-1 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	http.DefaultClient.Transport = &mockTransport{
 		roundTripFunc: func(req *http.Request) *http.Response {
 			urlStr := req.URL.String()
 			if strings.Contains(urlStr, "oauth2/token") && strings.Contains(urlStr, "grant_type=client_credentials") {
-				// App access token
 				return &http.Response{
 					StatusCode: 200,
 					Body:       io.NopCloser(bytes.NewBufferString(`{"access_token": "app_token"}`)),
@@ -339,7 +324,6 @@ func TestNewClient_TokenRefresh(t *testing.T) {
 				}
 			}
 			if strings.Contains(urlStr, "helix/users") {
-				// Resolve User ID
 				return &http.Response{
 					StatusCode: 200,
 					Body:       io.NopCloser(bytes.NewBufferString(`{"data": [{"id": "mock_user_id", "login": "test_channel"}]}`)),
@@ -347,7 +331,6 @@ func TestNewClient_TokenRefresh(t *testing.T) {
 				}
 			}
 			if strings.Contains(urlStr, "oauth2/token") && strings.Contains(urlStr, "grant_type=refresh_token") {
-				// Refresh token response
 				return &http.Response{
 					StatusCode: 200,
 					Body:       io.NopCloser(bytes.NewBufferString(`{"access_token": "new_access_token", "refresh_token": "new_refresh_token", "expires_in": 3600}`)),
@@ -372,7 +355,11 @@ func TestNewClient_TokenRefresh(t *testing.T) {
 		t.Fatal("Expected client, got nil")
 	}
 
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Errorf("there were unfulfilled expectations: %s", err)
+	updated, err := db.GetTwitchCredentials("mock_user_id")
+	if err != nil {
+		t.Fatalf("failed to read updated creds: %v", err)
+	}
+	if updated.AccessToken != "new_access_token" || updated.RefreshToken != "new_refresh_token" {
+		t.Fatalf("expected refreshed token in DB, got %+v", updated)
 	}
 }

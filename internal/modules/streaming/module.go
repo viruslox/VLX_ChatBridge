@@ -59,3 +59,10 @@ func (m *Module) Stop() error {
 func (m *Module) Name() string {
 	return "Streaming"
 }
+
+// SetVolume dynamically updates the live SRT audio mixer volume (0..100).
+func (m *Module) SetVolume(v int) {
+	if m.srtMixer != nil {
+		m.srtMixer.SetVolume(v)
+	}
+}

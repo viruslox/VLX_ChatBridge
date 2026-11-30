@@ -72,13 +72,13 @@ The reference deployment is a **single VPS** that co-hosts the FrameFlow Server,
 | FrameFlow | Frontend (Svelte) | `8080` | Control panel + telemetry WS `/ws` |
 | FrameFlow | MediaMTX ingest | SRT `8890` · RTMP `1935` · RTMPS `1936` · WebRTC `8889` · API `127.0.0.1:9997` | `cameraman` / `wificam` paths |
 | FrameFlow | gpsd | `1198` | local GPS daemon |
-| ChatBridge | Server (overlays + GPS ingest) | `8000` (test `8001`) | overlays, `POST /api/gps` |
-| ChatBridge | Control API | `127.0.0.1:8760` | management REST + console WS |
+| ChatBridge | Server (overlays + GPS ingest) | `8000` | overlays, `POST /api/gps` |
+| ChatBridge | Control API | `127.0.0.1:8760` | management REST |
 | ChatBridge | Frontend (Svelte) | `8090` | GUI → control API |
 | ChatBridge | Connector | `/tmp/vlx_control.sock` | IPC **writer** → VisionBridge |
-| VisionBridge | Control API | `127.0.0.1:8770` | management REST + console WS |
+| VisionBridge | Control API | `127.0.0.1:8770` | management REST |
 | VisionBridge | Frontend (Svelte) | `8091` | GUI → control API |
-| VisionBridge | Overlay/WS server | `50051` (WebRTC `50000–50050`) | Chromium DOM sync |
+| VisionBridge | Overlay/WS server | `50051` | Chromium DOM sync + `webrtc.html` WHEP player |
 | VisionBridge | Connector | `/tmp/vlx_control.sock` | IPC **listener** ← ChatBridge |
 | VisionBridge | MediaMTX egress | RTMP `1999` · RTMPS `1937` · SRT `8891` | `streamout` restream |
 
@@ -142,14 +142,14 @@ A central `ModuleManager` (`internal/core/module`) exposes a `module.Controller`
    - WebSocket Hub (`*websocket.Hub`) for OBS Browser Sources (strict path validation, Go 1.24+ `ServeMux`).
    - Built-in commands `!followage` and `!lottery`.
 2. **AudioBridge** — Discord integration (`disgo`), E2EE via `godave`/`libdave`, Opus ingest (`hraban/opus.v2`), PCM egress (`DiscordPCMSender`), slash commands `/commands` and `/run`.
-3. **Server** — HTTP routing (`http.ServeMux`), static overlays, template injection (`window.VLX_CONFIG`, `{{.WebsocketPath}}`, `{{.AssetPrefix}}`), `path_prefix` handling with proxy-header detection, `test_port` alert testing, and the **`POST /api/gps`** telemetry receiver.
-4. **Streaming** — `SRTManager` pipes mixed PCM via `stdin` to `ffmpeg` (`fifo` muxer for infinite reconnects).
+3. **Server** — HTTP routing (`http.ServeMux`), static overlays, template injection (`window.VLX_CONFIG`, `{{.WebsocketPath}}`, `{{.AssetPrefix}}`), `path_prefix` handling with proxy-header detection, and the **`POST /api/gps`** telemetry receiver.
+4. **Streaming** — `SRTManager` pipes mixed PCM via `stdin` to a supervised `ffmpeg` process (with automatic restart on unexpected exit and `fifo` muxer for infinite reconnects).
 5. **AudioSource** — external feeds decoded to PCM (s16le, 48 kHz, stereo) into `audio.PCMChannel`.
 6. **Connector** — Unix domain socket **writer**; drains `events.ControlBroadcastChan`, maps to the [Connector contract](#1-connector-ipc-contract--chatbridge--visionbridge) envelope, and writes newline-delimited JSON. Enabled by `connector.ipc_control_out`.
 
 ## Control API & Web GUI
 
-`ControlAPI` is always-on and independent of the hot-swappable modules: Basic-Auth REST (`/api/status`, `/api/module`, `/api/feature`, `/api/shutdown`) on `bind_address:port` (default `127.0.0.1:8760`). Module state changes are persisted to the YAML settings file (node-tree edits preserve comments and `${ENV}` refs) without disrupting the control layer. The optional `VLX_ChatBridge_frontend` binary reverse-proxies a Svelte 5 SPA to this API.
+`ControlAPI` is always-on and independent of the hot-swappable modules: Basic-Auth REST (`/api/status`, `/api/module`, `/api/feature`, `/api/volume`, `/api/alert`, `/api/commands`, `/api/commands/run`, `/api/commands/reload`, `/api/shutdown`) on `bind_address:port` (default `127.0.0.1:8760`). Module and feature toggles as well as audio volumes are persisted to the YAML settings file (node-tree edits preserve comments and `${ENV}` refs) and applied live to the shared in-memory configuration without requiring a process restart. The optional `VLX_ChatBridge_frontend` binary reverse-proxies a Svelte 5 SPA to this API.
 
 ## Telemetry pipeline
 

@@ -20,23 +20,47 @@ import (
 	"VLX_ChatBridge/internal/modules/streaming"
 )
 
+// ResolveConfigPath determines the configuration file path using priority:
+// 1. Explicit CLI flag/argument
+// 2. CONFIG_PATH environment variable
+// 3. Local config/chatbridge.settings
+// 4. Installed /opt/VLX_ChatBridge/etc/chatbridge.settings
+// 5. Fallback config/chatbridge.settings.template
+func ResolveConfigPath(explicitPath, envPath string) string {
+	if explicitPath != "" {
+		return explicitPath
+	}
+	if envPath != "" {
+		return envPath
+	}
+	if _, err := os.Stat("config/chatbridge.settings"); err == nil {
+		return "config/chatbridge.settings"
+	}
+	if _, err := os.Stat("/opt/VLX_ChatBridge/etc/chatbridge.settings"); err == nil {
+		return "/opt/VLX_ChatBridge/etc/chatbridge.settings"
+	}
+	return "config/chatbridge.settings.template"
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "install" {
 		install.Run()
 		return
 	}
 
-	configPath := flag.String("config", "config/chatbridge.settings.template", "Path to configuration file")
+	configFlag := flag.String("config", "", "Path to configuration file")
 	flag.Parse()
 
+	explicitPath := *configFlag
 	if flag.NArg() > 0 {
-		*configPath = flag.Arg(0)
+		explicitPath = flag.Arg(0)
 	}
+	resolvedConfigPath := ResolveConfigPath(explicitPath, os.Getenv("CONFIG_PATH"))
 
 	log.Printf("Starting VLX_ChatBridge...")
-	log.Printf("Loading configuration from %s", *configPath)
+	log.Printf("Loading configuration from %s", resolvedConfigPath)
 
-	cfg, err := config.LoadConfig(*configPath)
+	cfg, err := config.LoadConfig(resolvedConfigPath)
 	if err != nil {
 		log.Fatalf("Failed to load configuration: %v", err)
 	}
@@ -126,7 +150,7 @@ func main() {
 	var ctrlAPI *controlapi.Server
 	if bool(cfg.ControlAPI.Enable) {
 		ctrlAPI = controlapi.New(
-			*configPath,
+			resolvedConfigPath,
 			cfg.ControlAPI.BindAddr,
 			cfg.ControlAPI.Port,
 			cfg.ControlAPI.User,
@@ -134,6 +158,7 @@ func main() {
 			manager,
 			triggerShutdown,
 		)
+		ctrlAPI.SetLiveConfig(cfg)
 		ctrlAPI.Start()
 	}
 

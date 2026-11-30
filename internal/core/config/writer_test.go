@@ -15,6 +15,7 @@ overlay:
   enable: yes
   alerts:
     discord: no
+    volume: 100
 twitch:
   client_secret: "${TWITCH_SECRET}"
 `
@@ -88,5 +89,23 @@ func TestSetModuleEnabled_UnknownModule(t *testing.T) {
 
 	if err := SetModuleEnabled(p, "DoesNotExist", true); err == nil {
 		t.Fatal("expected error for unknown module, got nil")
+	}
+}
+
+func TestSetIntByPathAndLoadInts(t *testing.T) {
+	p := writeFixture(t)
+
+	if err := SetIntByPath(p, []string{"overlay", "alerts", "volume"}, 42); err != nil {
+		t.Fatalf("SetIntByPath failed: %v", err)
+	}
+
+	ints, err := LoadInts(p, map[string][]string{
+		"overlay.alerts.volume": {"overlay", "alerts", "volume"},
+	})
+	if err != nil {
+		t.Fatalf("LoadInts failed: %v", err)
+	}
+	if ints["overlay.alerts.volume"] != 42 {
+		t.Fatalf("expected volume 42, got %d", ints["overlay.alerts.volume"])
 	}
 }

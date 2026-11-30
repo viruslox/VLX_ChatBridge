@@ -1,80 +1,38 @@
 package chatflow
 
 import (
-	"bytes"
 	"net/http"
-	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"VLX_ChatBridge/internal/core/config"
 	"VLX_ChatBridge/internal/core/module"
 )
 
-func TestHandleModuleToggle(t *testing.T) {
-	manager := module.NewManager()
-	cfg := &config.Config{}
+func TestReloadCommandsAndPublicMuxSanity(t *testing.T) {
+	tmp := t.TempDir()
+	ownerDir := filepath.Join(tmp, "static", "chat", "owner")
+	if err := os.MkdirAll(ownerDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownerDir, "ping.mp3"), []byte("fake"), 0644); err != nil {
+		t.Fatal(err)
+	}
 
-	cfModule := NewModule(cfg, manager, http.NewServeMux())
+	manager := module.NewManager()
+	cfg := &config.Config{
+		ChatBridgeDIR: tmp,
+	}
+	mux := http.NewServeMux()
+	cfModule := NewModule(cfg, manager, mux)
 	manager.Register(cfModule)
 
-	// Test starting a module
-	req, err := http.NewRequest("POST", "/api/modules/TestModule/start", nil)
+	count, err := cfModule.ReloadCommands()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ReloadCommands returned unexpected error: %v", err)
 	}
-
-	rr := httptest.NewRecorder()
-	handler := http.HandlerFunc(cfModule.handleModuleToggle)
-	handler.ServeHTTP(rr, req)
-
-	if status := rr.Code; status != http.StatusOK {
-		t.Errorf("handler returned wrong status code for start: got %v want %v", status, http.StatusOK)
-	}
-
-	if !bytes.Contains(rr.Body.Bytes(), []byte("Initiated start for module TestModule")) {
-		t.Errorf("handler returned unexpected body for start: got %v", rr.Body.String())
-	}
-
-	// Test stopping a module
-	reqStop, err := http.NewRequest("POST", "/api/modules/TestModule/stop", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rrStop := httptest.NewRecorder()
-	handler.ServeHTTP(rrStop, reqStop)
-
-	if status := rrStop.Code; status != http.StatusOK {
-		t.Errorf("handler returned wrong status code for stop: got %v want %v", status, http.StatusOK)
-	}
-
-	if !bytes.Contains(rrStop.Body.Bytes(), []byte("Initiated stop for module TestModule")) {
-		t.Errorf("handler returned unexpected body for stop: got %v", rrStop.Body.String())
-	}
-
-	// Test invalid method
-	reqGet, err := http.NewRequest("GET", "/api/modules/TestModule/start", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rrGet := httptest.NewRecorder()
-	handler.ServeHTTP(rrGet, reqGet)
-
-	if status := rrGet.Code; status != http.StatusMethodNotAllowed {
-		t.Errorf("handler returned wrong status code for GET method: got %v want %v", status, http.StatusMethodNotAllowed)
-	}
-
-	// Test invalid action
-	reqInvalid, err := http.NewRequest("POST", "/api/modules/TestModule/invalid", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rrInvalid := httptest.NewRecorder()
-	handler.ServeHTTP(rrInvalid, reqInvalid)
-
-	if status := rrInvalid.Code; status != http.StatusBadRequest {
-		t.Errorf("handler returned wrong status code for invalid action: got %v want %v", status, http.StatusBadRequest)
+	if count != 1 {
+		t.Fatalf("expected 1 scanned command, got %d", count)
 	}
 }

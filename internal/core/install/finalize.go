@@ -67,19 +67,19 @@ func finalizeInstallation(etcDir, baseDir, chosenUser string) {
 		log.Printf("Warning: Failed to initialize database: %v", err)
 	}
 
-	// Update chatbridge_USER in settings
+	// Update chatbridge_USER and database.path in settings only if unset or still at default
 	settingsPath := filepath.Join(etcDir, "chatbridge.settings")
-	if err := updateSetting(settingsPath, "chatbridge_USER", chosenUser); err != nil {
+	if err := updateSettingIfDefault(settingsPath, "chatbridge_USER", chosenUser, "chatbridge"); err != nil {
 		log.Printf("Warning: Failed to update chatbridge_USER in %s: %v", settingsPath, err)
 	} else {
-		fmt.Printf("Updated chatbridge_USER to '%s' in %s\n", chosenUser, settingsPath)
+		fmt.Printf("Ensured chatbridge_USER in %s\n", settingsPath)
 	}
 
 	dbPath := filepath.Join(varDir, "chatbridge.db")
-	if err := updateSetting(settingsPath, "database.path", dbPath); err != nil {
+	if err := updateSettingIfDefault(settingsPath, "database.path", dbPath, "/opt/VLX_ChatBridge/var/chatbridge.db"); err != nil {
 		log.Printf("Warning: Failed to update database path in %s: %v", settingsPath, err)
 	} else {
-		fmt.Printf("Updated database path to '%s' in %s\n", dbPath, settingsPath)
+		fmt.Printf("Ensured database.path in %s\n", settingsPath)
 	}
 
 	// Change ownership recursively
@@ -101,7 +101,97 @@ func finalizeInstallation(etcDir, baseDir, chosenUser string) {
 		}
 	}
 
+	installSystemdService(baseDir, settingsPath, chosenUser)
+
 	fmt.Println("\nInstallation complete.")
+}
+
+func GenerateSystemdUnit(baseDir, settingsPath, chosenUser string) string {
+	return fmt.Sprintf(`[Unit]
+Description=VLX ChatBridge Daemon
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%s
+WorkingDirectory=%s
+ExecStart=%s/bin/VLX_ChatBridge -config %s
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+`, chosenUser, baseDir, baseDir, settingsPath)
+}
+
+func installSystemdService(baseDir, settingsPath, chosenUser string) {
+	unitPath := "/etc/systemd/system/chatbridge.service"
+	content := GenerateSystemdUnit(baseDir, settingsPath, chosenUser)
+	if err := os.WriteFile(unitPath, []byte(content), 0644); err != nil {
+		log.Printf("Warning: Failed to write systemd unit %s: %v", unitPath, err)
+		return
+	}
+	fmt.Println("Installed systemd service at", unitPath)
+	_ = exec.Command("systemctl", "daemon-reload").Run()
+	if err := exec.Command("systemctl", "enable", "chatbridge.service").Run(); err != nil {
+		log.Printf("Warning: Failed to enable chatbridge.service: %v", err)
+	}
+}
+
+func updateSettingIfDefault(settingsPath, key, value, defaultVal string) error {
+	data, err := os.ReadFile(settingsPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return err
+	}
+
+	if len(root.Content) > 0 && root.Content[0].Kind == yaml.MappingNode {
+		mapping := root.Content[0]
+		keys := strings.Split(key, ".")
+		cur := retrieveScalarValue(mapping, keys)
+		if cur != "" && cur != defaultVal {
+			return nil // preserve user-customized setting
+		}
+		updateNested(mapping, keys, value)
+	}
+
+	out, err := yaml.Marshal(&root)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(settingsPath, out, 0644)
+}
+
+func retrieveScalarValue(mapping *yaml.Node, keys []string) string {
+	cur := mapping
+	for _, k := range keys {
+		if cur.Kind != yaml.MappingNode {
+			return ""
+		}
+		var next *yaml.Node
+		for i := 0; i+1 < len(cur.Content); i += 2 {
+			if cur.Content[i].Value == k {
+				next = cur.Content[i+1]
+				break
+			}
+		}
+		if next == nil {
+			return ""
+		}
+		cur = next
+	}
+	if cur.Kind == yaml.ScalarNode {
+		return cur.Value
+	}
+	return ""
 }
 
 func updateSetting(settingsPath, key, value string) error {

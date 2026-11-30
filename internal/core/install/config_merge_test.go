@@ -1,0 +1,120 @@
+package install
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestMergeYamlConfig_OrderPreserveAndPrune(t *testing.T) {
+	tmp := t.TempDir()
+	tmplPath := filepath.Join(tmp, "chatbridge.settings.template")
+	existingPath := filepath.Join(tmp, "chatbridge.settings")
+
+	tmplYAML := `# Top header
+server:
+  base_url: "https://default.example"
+  port: "8000"
+overlay:
+  enable: yes
+  alerts:
+    html: yes
+    volume: 75
+`
+	existingYAML := `server:
+  base_url: "https://custom.user.domain"
+  test_port: "8001"
+  port: "9000"
+obsolete_section:
+  foo: "bar"
+overlay:
+  enable: no
+  alerts:
+    volume: 40
+`
+
+	if err := os.WriteFile(tmplPath, []byte(tmplYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingPath, []byte(existingYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mergeYamlConfig(existingPath, tmplPath); err != nil {
+		t.Fatalf("mergeYamlConfig failed: %v", err)
+	}
+
+	outBytes, err := os.ReadFile(existingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(outBytes)
+
+	// 1. User values must NEVER be overwritten
+	if !strings.Contains(out, `base_url: "https://custom.user.domain"`) {
+		t.Errorf("expected custom base_url to be preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, `port: "9000"`) {
+		t.Errorf("expected custom port 9000 to be preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "enable: no") {
+		t.Errorf("expected custom overlay.enable=no to be preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "volume: 40") {
+		t.Errorf("expected custom volume=40 to be preserved, got:\n%s", out)
+	}
+
+	// 2. Missing key (alerts.html) must be inserted in position before alerts.volume
+	idxHTML := strings.Index(out, "html: yes")
+	idxVol := strings.Index(out, "volume: 40")
+	if idxHTML == -1 || idxVol == -1 || idxHTML > idxVol {
+		t.Errorf("expected alerts.html to be inserted before alerts.volume:\n%s", out)
+	}
+
+	// 3. Obsolete keys (test_port, obsolete_section) must be pruned
+	if strings.Contains(out, "test_port") || strings.Contains(out, "obsolete_section") {
+		t.Errorf("expected obsolete keys test_port and obsolete_section to be removed, got:\n%s", out)
+	}
+}
+
+func TestMergeKeyValueFrontendSettings(t *testing.T) {
+	tmp := t.TempDir()
+	tmplPath := filepath.Join(tmp, "frontend.settings.template")
+	existingPath := filepath.Join(tmp, "frontend.settings")
+
+	tmpl := `# Frontend config
+bind_address=0.0.0.0
+bind_port=8090
+CB_GUI_USER=frontend
+CB_GUI_PASS=frontend
+`
+	existing := `bind_port=9999
+OLD_UNUSED_KEY=123
+CB_GUI_USER=myuser
+CB_GUI_PASS=mypass
+`
+	if err := os.WriteFile(tmplPath, []byte(tmpl), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingPath, []byte(existing), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := mergeYamlConfig(existingPath, tmplPath); err != nil {
+		t.Fatalf("mergeYamlConfig on KEY=VALUE failed: %v", err)
+	}
+
+	outBytes, err := os.ReadFile(existingPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(outBytes)
+
+	if !strings.Contains(out, "bind_address=0.0.0.0") || !strings.Contains(out, "bind_port=9999") || !strings.Contains(out, "CB_GUI_USER=myuser") {
+		t.Errorf("unexpected merged KEY=VALUE content:\n%s", out)
+	}
+	if strings.Contains(out, "OLD_UNUSED_KEY") {
+		t.Errorf("expected OLD_UNUSED_KEY to be removed:\n%s", out)
+	}
+}

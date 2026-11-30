@@ -1,26 +1,29 @@
 // Package controlapi exposes the always-on control and status HTTP API used by
 // the VLX_ChatBridge web GUI. It runs independently of the Server module so the
 // GUI can reach the backend even when that module is disabled.
-//
-// Toggles are persisted to the settings file (the master); they take effect on
-// the next process (re)start, which the GUI can trigger via /api/shutdown under
-// a systemd unit configured to relaunch the service. The status view reports the
-// live running state from the module manager alongside the persisted settings,
-// so any pending (not-yet-applied) change is visible.
 package controlapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"VLX_ChatBridge/internal/core/config"
+	"VLX_ChatBridge/internal/core/events"
 	"VLX_ChatBridge/internal/core/module"
+	"VLX_ChatBridge/internal/modules/chatflow/audio"
+	"VLX_ChatBridge/internal/modules/chatflow/twitch"
+
+	"go.uber.org/zap"
 )
 
 // toggle describes one persistable boolean flag exposed to the GUI.
@@ -68,10 +71,16 @@ var featureToggles = []toggle{
 	{"announce.youtube.enable", "Announce \u2192 YouTube", []string{"announce", "youtube", "enable"}},
 }
 
+// volumeKeys maps volume slider keys to their YAML paths.
+var volumeKeys = map[string][]string{
+	"overlay.alerts.volume": {"overlay", "alerts", "volume"},
+	"overlay.chat.volume":   {"overlay", "chat", "volume"},
+	"overlay.scenes.volume": {"overlay", "scenes", "volume"},
+	"streaming.volume":      {"streaming", "volume"},
+}
+
 // liveToggleModules are modules whose Start/Stop are safe to cycle in-process,
-// so the control API applies their toggles live (no restart needed). The others
-// (Server, ChatFlow) share an HTTP mux that is not yet re-entrant, so they are
-// persist-and-restart.
+// so the control API applies their toggles live (no restart needed).
 var liveToggleModules = map[string]bool{
 	"Server":      true,
 	"ChatFlow":    true,
@@ -98,10 +107,18 @@ type Server struct {
 	manager  *module.Manager
 	shutdown func()
 	httpSrv  *http.Server
-
+	liveCfg  *config.Config
 
 	mu    sync.Mutex
 	dirty bool // a persisted change is awaiting a restart
+}
+
+// SetLiveConfig attaches the shared in-memory *config.Config so feature toggles
+// and volume adjustments take effect immediately without requiring a process restart.
+func (s *Server) SetLiveConfig(cfg *config.Config) {
+	s.mu.Lock()
+	s.liveCfg = cfg
+	s.mu.Unlock()
 }
 
 // New builds the control API server. If user is empty, requests are not
@@ -127,8 +144,12 @@ func New(cfgPath, bindAddr, port, user, pass string, mgr *module.Manager, shutdo
 	mux.HandleFunc("/api/status", s.auth(s.handleStatus))
 	mux.HandleFunc("/api/module", s.auth(s.handleModuleToggle))
 	mux.HandleFunc("/api/feature", s.auth(s.handleFeatureToggle))
+	mux.HandleFunc("/api/volume", s.auth(s.handleVolumeSet))
+	mux.HandleFunc("/api/alert", s.auth(s.handleAlert))
+	mux.HandleFunc("/api/commands", s.auth(s.handleCommandsList))
+	mux.HandleFunc("/api/commands/run", s.auth(s.handleCommandRun))
+	mux.HandleFunc("/api/commands/reload", s.auth(s.handleCommandsReload))
 	mux.HandleFunc("/api/shutdown", s.auth(s.handleShutdown))
-
 
 	s.httpSrv = &http.Server{
 		Addr:    bindAddr + ":" + port,
@@ -192,6 +213,7 @@ type featureStatus struct {
 type statusResponse struct {
 	Modules        []moduleStatus  `json:"modules"`
 	Features       []featureStatus `json:"features"`
+	Volumes        map[string]int  `json:"volumes"`
 	RestartPending bool            `json:"restart_pending"`
 }
 
@@ -211,12 +233,19 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	vols, _ := config.LoadInts(s.cfgPath, volumeKeys)
+	if vols == nil {
+		vols = make(map[string]int)
+	}
+
 	running := make(map[string]bool)
 	for _, st := range s.manager.Statuses() {
 		running[st.Name] = st.Running
 	}
 
-	resp := statusResponse{}
+	resp := statusResponse{
+		Volumes: vols,
+	}
 	divergent := false
 	for _, t := range moduleToggles {
 		en := flags[t.Key]
@@ -272,10 +301,6 @@ func (s *Server) handleModuleToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Live-apply for modules whose lifecycle is cycle-safe; the settings file was
-	// already updated above, so the running state and the master file stay in
-	// sync without a restart. Start/Stop are guarded by IsRunning so a repeated
-	// toggle is idempotent.
 	if liveToggleModules[req.Name] {
 		var applyErr error
 		if req.Enabled {
@@ -288,7 +313,6 @@ func (s *Server) handleModuleToggle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if applyErr != nil {
-			// The change is persisted; only the live application failed.
 			writeJSON(w, http.StatusInternalServerError,
 				map[string]interface{}{"error": applyErr.Error(), "persisted": true})
 			return
@@ -297,7 +321,6 @@ func (s *Server) handleModuleToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Server / ChatFlow: persisted now, applied on the next restart.
 	s.markDirty()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "restart_required": true})
 }
@@ -326,8 +349,402 @@ func (s *Server) handleFeatureToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+
+	s.mu.Lock()
+	cfg := s.liveCfg
+	s.mu.Unlock()
+
+	if cfg != nil {
+		moduleToCycle := applyFeatureToLiveConfig(cfg, req.Key, req.Enabled)
+		if moduleToCycle != "" && s.manager != nil && s.manager.IsRunning(moduleToCycle) {
+			_ = s.manager.StopModule(moduleToCycle)
+			if err := s.manager.StartModule(moduleToCycle); err != nil {
+				writeJSON(w, http.StatusInternalServerError,
+					map[string]interface{}{"error": err.Error(), "persisted": true})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "restart_required": false})
+		return
+	}
+
 	s.markDirty()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "restart_required": true})
+}
+
+// applyFeatureToLiveConfig updates the in-memory Config struct and returns the
+// module name to cycle if the flag is only inspected at module Start().
+func applyFeatureToLiveConfig(cfg *config.Config, key string, val bool) string {
+	b := config.YesNoBool(val)
+	switch key {
+	case "overlay.enable":
+		cfg.Overlay.Enable = b
+	case "overlay.emotes.html":
+		cfg.Overlay.Emotes.HTML = b
+	case "overlay.alerts.html":
+		cfg.Overlay.Alerts.HTML = b
+	case "overlay.alerts.discord":
+		cfg.Overlay.Alerts.Discord = b
+	case "overlay.alerts.streaming":
+		cfg.Overlay.Alerts.Streaming = b
+	case "overlay.chat.html":
+		cfg.Overlay.Chat.HTML = b
+	case "overlay.chat.discord":
+		cfg.Overlay.Chat.Discord = b
+	case "overlay.chat.streaming":
+		cfg.Overlay.Chat.Streaming = b
+	case "overlay.scenes.enable":
+		cfg.Overlay.Scenes.Enable = b
+	case "overlay.scenes.html":
+		cfg.Overlay.Scenes.HTML = b
+	case "overlay.scenes.discord":
+		cfg.Overlay.Scenes.Discord = b
+	case "overlay.scenes.streaming":
+		cfg.Overlay.Scenes.Streaming = b
+	case "overlay.gps.html":
+		cfg.Overlay.GPS.HTML = b
+	case "audio_source.enable":
+		cfg.AudioSource.Enable = b
+		return "AudioSource"
+	case "audio_source.discord":
+		cfg.AudioSource.Discord = b
+	case "audio_source.streaming":
+		cfg.AudioSource.Streaming = b
+	case "discord.streaming":
+		cfg.Discord.Streaming = b
+		return "AudioBridge"
+	case "streaming.enable":
+		cfg.Streaming.Enable = b
+		return "Streaming"
+	case "connector.ipc_control_out":
+		cfg.Connector.IPCControlOut = b
+		return "Connector"
+	case "announce.enable":
+		cfg.Announce.Enable = b
+		return "ChatFlow"
+	case "announce.end_enable":
+		cfg.Announce.EndEnable = b
+		return "ChatFlow"
+	case "announce.embed_enable":
+		cfg.Announce.EmbedEnable = b
+		return "ChatFlow"
+	case "announce.twitch.enable":
+		cfg.Announce.Twitch.Enable = b
+		return "ChatFlow"
+	case "announce.youtube.enable":
+		cfg.Announce.YouTube.Enable = b
+		return "ChatFlow"
+	}
+	return ""
+}
+
+type volumeSetReq struct {
+	Key   string `json:"key"`
+	Value int    `json:"value"`
+}
+
+type volumeSetter interface {
+	SetVolume(v int)
+}
+
+func (s *Server) handleVolumeSet(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req volumeSetReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	path, ok := volumeKeys[req.Key]
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown volume key"})
+		return
+	}
+	if req.Value < 0 {
+		req.Value = 0
+	} else if req.Value > 100 {
+		req.Value = 100
+	}
+	if err := config.SetIntByPath(s.cfgPath, path, req.Value); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	s.mu.Lock()
+	cfg := s.liveCfg
+	s.mu.Unlock()
+
+	if cfg != nil {
+		switch req.Key {
+		case "overlay.alerts.volume":
+			cfg.Overlay.Alerts.Volume = req.Value
+		case "overlay.chat.volume":
+			cfg.Overlay.Chat.Volume = req.Value
+		case "overlay.scenes.volume":
+			cfg.Overlay.Scenes.Volume = req.Value
+		case "streaming.volume":
+			cfg.Streaming.Volume = req.Value
+			if s.manager != nil {
+				if mod := s.manager.GetModule("Streaming"); mod != nil {
+					if vs, ok := mod.(volumeSetter); ok {
+						vs.SetVolume(req.Value)
+					}
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "value": req.Value, "restart_required": false})
+}
+
+type chatFlowControllable interface {
+	TriggerTestAlert()
+	ReloadCommands() (int, error)
+	BroadcastOverlay(payload interface{})
+}
+
+func (s *Server) handleAlert(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	if s.manager != nil {
+		if mod := s.manager.GetModule("ChatFlow"); mod != nil {
+			if cf, ok := mod.(chatFlowControllable); ok {
+				cf.TriggerTestAlert()
+				writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "Test alert triggered"})
+				return
+			}
+		}
+	}
+
+	// Fallback if ChatFlow module is not registered
+	s.mu.Lock()
+	cfg := s.liveCfg
+	s.mu.Unlock()
+	if cfg != nil {
+		go func() {
+			baseDir := cfg.ChatBridgeDIR
+			if baseDir == "" {
+				baseDir = "."
+			}
+			fullPath := filepath.Join(baseDir, "static", "alerts", "alert.mp3")
+			_ = audio.DecodeMediaToPCM("test_alert", fullPath, bool(cfg.Overlay.Alerts.Streaming), bool(cfg.Overlay.Alerts.Discord), cfg.Overlay.Alerts.Volume)
+		}()
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "Test alert triggered"})
+}
+
+type commandItem struct {
+	Name              string `json:"name"`
+	Permission        string `json:"permission"`
+	MediaType         string `json:"media_type"`
+	IsBroadcasterOnly bool   `json:"is_broadcaster_only"`
+	Description       string `json:"description"`
+	Filename          string `json:"filename"`
+	ActionCount       int    `json:"action_count"`
+}
+
+func (s *Server) resolveBaseDir() string {
+	s.mu.Lock()
+	cfg := s.liveCfg
+	s.mu.Unlock()
+	if cfg != nil && cfg.ChatBridgeDIR != "" {
+		return cfg.ChatBridgeDIR
+	}
+	if s.cfgPath != "" {
+		return filepath.Dir(filepath.Dir(s.cfgPath))
+	}
+	return "."
+}
+
+func (s *Server) handleCommandsList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET required"})
+		return
+	}
+	chatStaticDir := filepath.Join(s.resolveBaseDir(), "static", "chat")
+	logger := zap.NewNop()
+	cmdMap, err := twitch.ScanAudioCommands(chatStaticDir, logger)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+
+	items := make([]commandItem, 0, len(cmdMap))
+	for name, cmd := range cmdMap {
+		items = append(items, commandItem{
+			Name:              name,
+			Permission:        cmd.Permission,
+			MediaType:         cmd.MediaType,
+			IsBroadcasterOnly: cmd.IsBroadcasterOnly,
+			Description:       cmd.Description,
+			Filename:          cmd.Filename,
+			ActionCount:       len(cmd.Actions),
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].Permission != items[j].Permission {
+			return items[i].Permission < items[j].Permission
+		}
+		return items[i].Name < items[j].Name
+	})
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"commands": items})
+}
+
+func (s *Server) handleCommandsReload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	if s.manager != nil {
+		if mod := s.manager.GetModule("ChatFlow"); mod != nil {
+			if cf, ok := mod.(chatFlowControllable); ok {
+				count, err := cf.ReloadCommands()
+				if err != nil {
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "count": count})
+				return
+			}
+		}
+	}
+	chatStaticDir := filepath.Join(s.resolveBaseDir(), "static", "chat")
+	cmdMap, err := twitch.ScanAudioCommands(chatStaticDir, zap.NewNop())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "count": len(cmdMap)})
+}
+
+type commandRunReq struct {
+	Name string `json:"name"`
+}
+
+func (s *Server) handleCommandRun(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req commandRunReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
+		return
+	}
+	commandName := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Name), "!"))
+	if commandName == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "command name is required"})
+		return
+	}
+
+	baseDir := s.resolveBaseDir()
+	chatStaticDir := filepath.Join(baseDir, "static", "chat")
+	cmdMap, err := twitch.ScanAudioCommands(chatStaticDir, zap.NewNop())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	cmdData, exists := cmdMap[commandName]
+	if !exists {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "unknown command"})
+		return
+	}
+
+	var cf chatFlowControllable
+	if s.manager != nil {
+		if mod := s.manager.GetModule("ChatFlow"); mod != nil {
+			cf, _ = mod.(chatFlowControllable)
+		}
+	}
+
+	if cmdData.MediaType == "multi_action" {
+		for _, action := range cmdData.Actions {
+			transport, _ := action["transport"].(string)
+			if transport == "ipc" {
+				action["is_broadcaster"] = true
+				action["command"] = "!" + commandName
+				action["type"] = "ipc_control"
+				if cf != nil {
+					cf.BroadcastOverlay(action)
+				}
+				if outData, err := json.Marshal(action); err == nil {
+					select {
+					case events.ControlBroadcastChan <- outData:
+					default:
+					}
+				}
+			} else if transport == "webhook" {
+				go func(reqData twitch.ActionPayload) {
+					method, _ := reqData["method"].(string)
+					url, _ := reqData["url"].(string)
+					if method == "" || url == "" {
+						return
+					}
+					var reqBody io.Reader
+					if bodyData, ok := reqData["payload"]; ok {
+						jsonBody, _ := json.Marshal(bodyData)
+						reqBody = bytes.NewBuffer(jsonBody)
+					}
+					httpReq, err := http.NewRequest(method, url, reqBody)
+					if err != nil {
+						return
+					}
+					if headers, ok := reqData["headers"].(map[string]interface{}); ok {
+						for k, v := range headers {
+							if valStr, isStr := v.(string); isStr {
+								httpReq.Header.Set(k, valStr)
+							}
+						}
+					}
+					httpReq.Header.Set("Content-Type", "application/json")
+					resp, err := twitch.DoWebhookRequest(httpReq)
+					if err == nil && resp != nil {
+						_ = resp.Body.Close()
+					}
+				}(action)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "command": commandName, "media_type": cmdData.MediaType})
+		return
+	}
+
+	payload := twitch.ChatAlertPayload{
+		Type:           "sound_command",
+		Filename:       cmdData.Filename,
+		MediaType:      cmdData.MediaType,
+		Command:        "!" + commandName,
+		IsBroadcaster:  true,
+		IsOwnerCommand: cmdData.IsBroadcasterOnly,
+	}
+
+	s.mu.Lock()
+	cfg := s.liveCfg
+	s.mu.Unlock()
+
+	htmlEnabled := true
+	streamingEnabled := false
+	discordEnabled := false
+	vol := 100
+	if cfg != nil {
+		htmlEnabled = bool(cfg.Overlay.Enable) && bool(cfg.Overlay.Chat.HTML)
+		streamingEnabled = bool(cfg.Overlay.Enable) && bool(cfg.Overlay.Chat.Streaming)
+		discordEnabled = bool(cfg.Overlay.Enable) && bool(cfg.Overlay.Chat.Discord)
+		vol = cfg.Overlay.Chat.Volume
+	}
+	if htmlEnabled && cf != nil {
+		cf.BroadcastOverlay(payload)
+	}
+	if streamingEnabled || discordEnabled {
+		fullPath := filepath.Join(chatStaticDir, cmdData.Filename)
+		go audio.PlayAlert("chat_command_"+commandName, fullPath, streamingEnabled, discordEnabled, vol)
+	}
+
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "command": commandName, "media_type": cmdData.MediaType})
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
@@ -337,9 +754,6 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 
-	// Trigger a graceful shutdown after the response has been flushed. Under a
-	// systemd unit with Restart=always this relaunches the service, applying any
-	// persisted toggles.
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		if s.shutdown != nil {

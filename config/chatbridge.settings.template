@@ -1,144 +1,140 @@
-# VLX ChatBridge User Profile
-chatbridge_USER: "chatbridge"
-chatbridge_DIR: "/opt/VLX_ChatBridge"
+# VLX ChatBridge — Master Configuration Template
+# Note: Boolean flags strictly use unquoted 'yes' or 'no'.
+# Keys and comments are preserved and merged automatically during upgrades (user values are never overwritten).
+
+# System User & Installation Paths
+chatbridge_USER: "chatbridge"                     # Dedicated system user running the VLX_ChatBridge service.
+chatbridge_DIR: "/opt/VLX_ChatBridge"             # Base installation directory (contains bin/, etc/, var/, static/).
 database:
-  path: "/opt/VLX_ChatBridge/var/chatbridge.db"
+  path: "/opt/VLX_ChatBridge/var/chatbridge.db"   # SQLite database path (stores OAuth tokens, EventSub subscriptions, YouTube state, announce log).
 
+# Top-Level Hot-Swappable Modules (can also be toggled live from the Web GUI)
+# Module dependencies:
+# - discord      -> requires audiobridge_enabled: yes
+# - twitch/youtube/overlay/announce -> requires chatflow_enabled: yes
+# - static overlays & POST /api/gps -> requires server_enabled: yes
 modules:
-  chatflow_enabled: no
-  audiobridge_enabled: no
-  server_enabled: no
-  streaming_enabled: no
-  audio_source_enabled: no
-  connector_enabled: no
-
-# Modules dependency:
-# - discord -> audiobridge
-# - twitch -> chatflow
-# - youtube -> chatflow
-# - overlay -> chatflow
+  chatflow_enabled: no                            # Twitch EventSub/IRC, YouTube live polling, overlays hub, command router, go-live announcer.
+  audiobridge_enabled: no                         # Discord bot + E2EE voice channel audio capture/playback (libdave).
+  server_enabled: no                              # Public/local HTTP & WebSocket server for HTML overlays and FrameFlow GPS telemetry ingestion.
+  streaming_enabled: no                           # Supervised FFmpeg SRT audio egress of the internal DSP mixer.
+  audio_source_enabled: no                        # External audio stream ingestion (e.g. online radio / SRT feed) into the DSP mixer.
+  connector_enabled: no                           # Unix domain socket IPC writer to VLX_VisionBridge.
 
 server:
-  # base_url: The public root URL of your server. Example: "https://yourdomain.com"
-  # NOTE: Do not include path_prefix here. Twitch will call: <base_url>/webhooks/twitch
+  # base_url: The public HTTPS root URL of your server. Example: "https://yourdomain.com"
+  # NOTE: Do not include path_prefix here. Twitch EventSub calls: <base_url>/webhooks/twitch
   base_url: "https://your.ngrok.io"
-  # path_prefix: Internal security token for overlays and API telemetry.
+  # path_prefix: Secret URL prefix required when accessing overlays through a reverse proxy (bypassed automatically on direct localhost access).
   path_prefix: "/asortofkey"
-  websocket_path: "/websocket"  # The exact path for WebSocket upgrades
-  allowed_origins:        # Allowed origins for CORS and WebSocket
+  websocket_path: "/websocket"                    # Exact path for overlay WebSocket connections.
+  allowed_origins:                                # Allowed CORS and WebSocket Origin headers.
     - "https://net.example.com"
     - "http://localhost:8000"
     - "http://127.0.0.1:8000"
-  # This port is used for scenes/emotes overlays, and ALSO acts as the
-  # ingestion endpoint for FrameFlow's telemetry (e.g., http://10.1.10.1:<PORT>/api/gps)
+  # TCP port for serving HTML overlays (/static/*_overlay.html) AND receiving FrameFlow GPS telemetry (POST http://10.1.10.1:<port>/api/gps).
   port: "8000"
-  # test_port: localhost listener for testing Twitch alerts (e.g. mock new subscriber) via curl.
-  test_port: "8001"
 
-# Recommended to use 2 different accounts, or at least 2 difrerent tokens
-# You can create token with https://twitchtokengenerator.com/
+# Twitch EventSub & IRC Chat Configuration
+# Recommended: use 2 separate accounts (Broadcaster + Bot) stored in SQLite for automatic OAuth2 token refresh.
 twitch:
-  client_id: "YOUR_TWITCH_APP_CLIENT_ID"
-  client_secret: "YOUR_TWITCH_APP_CLIENT_SECRET"
-  webhook_secret: "YOUR_CUSTOM_WEBHOOK_SECRET"
-  channel_name: "viruslox"
+  client_id: "YOUR_TWITCH_APP_CLIENT_ID"          # Twitch Developer Application Client ID.
+  client_secret: "YOUR_TWITCH_APP_CLIENT_SECRET"  # Twitch Developer Application Client Secret.
+  webhook_secret: "YOUR_CUSTOM_WEBHOOK_SECRET"    # Secret used to verify Twitch EventSub HMAC signatures.
+  channel_name: "viruslox"                        # Broadcaster channel login name to monitor.
   chat:
-    bot_username: "<twitch account acting as bot>"
-    bot_token: ""         # Token for bot (if not using DB auto-refresh)
-    bot_id: "YOUR_BOT_NUMERIC_ID"
-    channel_to_join: "<channel name>"
-    command_cooldown: 15  # General cooldown in seconds (default 15)
+    bot_username: "<twitch account acting as bot>" # Twitch login username of the chat bot.
+    bot_token: ""                                 # Static fallback OAuth token ("oauth:...") if bot_id is not stored in SQLite.
+    bot_id: "YOUR_BOT_NUMERIC_ID"                 # Numeric Twitch User ID of the bot (enables automatic token refresh from SQLite).
+    channel_to_join: "<channel name>"             # Target Twitch channel for IRC chat commands and periodic text announcements.
+    command_cooldown: 15                          # Global per-command cooldown in seconds (default: 15).
 
-# YouTube APIs
-youtube: # Leave empty to disable YouTube module
-  api_key: ""
-  channel_id: ""
-  polling_interval: 5  # re-read chat every x seconds; the default is 5
+# YouTube Live Chat Polling Configuration
+youtube:                                          # Leave api_key empty to disable YouTube polling.
+  api_key: ""                                     # Google Cloud YouTube Data API v3 key.
+  channel_id: ""                                  # YouTube Channel ID (e.g. "UC...").
+  polling_interval: 5                             # Chat polling interval in seconds (clamped between 5 and 60; default: 5).
 
-# Enables Overlays creations and reproduction routes: # html -> audio+video overlay via "server" module
-# discord -> audio sent via discord module (to voice channel) # streaming -> audio sent via streaming  module (SRT) 
+# Overlay & Audio Routing Matrix (all flags and volumes can be adjusted live with zero restart from the Web GUI)
+# - html:      broadcasts visual/audio events via WebSocket to the HTML overlay served by the "server" module.
+# - discord:   routes decoded PCM audio into the Discord voice channel via the "audiobridge" module.
+# - streaming: routes decoded PCM audio into the SRT output stream via the "streaming" module.
 overlay:
-  enable: yes
-  gps:    # gps_overlay.html
-    html: yes
-    event_type: "gps"  # Configurable listener target for telemetry payloads
-  emotes: # emotes_overlay.html
-    html: yes
-  alerts: # alerts_overlay.html
-    html: yes
-    discord: yes
-    streaming: no
-    volume: 75
-  chat: # chat_overlay.html
-    html: yes
-    discord: yes
-    streaming: yes
-    volume: 75
-  scenes: # scenes_overlay.html ("owner chat commands")
-    enable: yes
-    html: yes
-    discord: yes
-    streaming: yes
-    volume: 75
+  enable: yes                                     # Master switch for all overlays and alert audio routing.
+  gps:                                            # gps_overlay.html (real-time 60fps telemetry HUD)
+    html: yes                                     # Enable WebSocket broadcast of GPS telemetry to gps_overlay.html.
+    event_type: "gps"                             # JSON event "type" field emitted over WebSocket for GPS updates.
+  emotes:                                         # emotes_overlay.html (physics emote wall & first-chatter float)
+    html: yes                                     # Enable WebSocket broadcast of chat emotes.
+  alerts:                                         # alerts_overlay.html (Twitch follows/subs/raids, YouTube Super Chats/Stickers)
+    html: yes                                     # Render visual alert overlays in browser sources.
+    discord: yes                                  # Play alert sound in Discord voice channel.
+    streaming: no                                 # Play alert sound on the SRT audio stream.
+    volume: 75                                    # Alert audio volume (0-100).
+  chat:                                           # chat_overlay.html (media commands triggered via !command in chat or Web GUI)
+    html: yes                                     # Render video/audio command overlays in browser sources.
+    discord: yes                                  # Play chat command audio in Discord voice channel.
+    streaming: yes                                # Play chat command audio on the SRT audio stream.
+    volume: 75                                    # Chat command audio volume (0-100).
+  scenes:                                         # scenes_overlay.html (scene transition media triggered via !scene <name>)
+    enable: yes                                   # Enable scene change command handling.
+    html: yes                                     # Broadcast scene_change events to scenes_overlay.html.
+    discord: yes                                  # Play scene transition audio in Discord voice channel.
+    streaming: yes                                # Play scene transition audio on the SRT audio stream.
+    volume: 75                                    # Scene transition audio volume (0-100).
 
+# Discord AudioBridge & Slash Commands Configuration
 discord:
-  token: ""
-  prefix: "vlx."       # Commands prefix (es. !join, !leave)
-  admins: []           # List of Discord User IDs for bot admins
-  guild_id: "<discord server id>" # Optional, but suggested: Restrict to specific Guild ID
-  # enable or disable the capture of discord voice channel audio via streaming module (SRT)
-  streaming: yes
-  # List of Discord User IDs of voice channels partecipante to mute on streaming module 
-  excluded_users:
-    - "<discord user id>"
+  token: ""                                       # Discord Bot Token.
+  prefix: "vlx."                                  # Text command prefix for voice control (e.g. "vlx.join", "vlx.leave").
+  admins: []                                      # List of Discord User IDs allowed to control the bot and execute /run.
+  guild_id: "<discord server id>"                 # Target Discord Guild (Server) ID where slash commands (/commands, /run) are registered.
+  streaming: yes                                  # Route incoming Discord voice channel participants' audio into the SRT streaming mixer.
+  excluded_users:                                 # List of Discord User IDs in the voice channel to mute from the SRT streaming output.
     - "<discord user id>"
 
+# SRT Audio Streaming Egress (supervised FFmpeg Opus encoder)
 streaming:
-  enable: yes
-  # SRT Destination (e.g., MediaMTX) # mode=caller to enable "us" as media sender 
+  enable: yes                                     # Enable the FFmpeg SRT audio output stream.
+  # SRT Destination URL (e.g. FrameFlow/VisionBridge MediaMTX ingest). Use mode=caller when pushing to MediaMTX.
   destination_url: "srt://127.0.0.1:8890?streamid=publish:ChatBridge/<channel>:<srt user>:<srt pass>&mode=caller&pkt_size=1316"
-  bitrate: "128k" # Audio output Bitrate for FFmpeg
-  volume: 75    # 0-100, in percentage
+  bitrate: "128k"                                 # Opus audio encoding bitrate for FFmpeg (default: "128k").
+  volume: 75                                      # Master volume (0-100) for the SRT DSP audio mixer (adjustable live in the Web GUI).
 
+# External Audio Source Ingest (e.g. online radio / background music stream)
 audio_source:
-  # SRTs source to load and inject into Discord or sent via streaming module.
-  enable: yes
-  discord: yes
-  streaming: no
-  url: "srt://some.online.radio"
+  enable: yes                                     # Enable external audio ingestion via FFmpeg.
+  discord: yes                                    # Route ingested external audio to the Discord voice channel.
+  streaming: no                                   # Route ingested external audio to the SRT output stream.
+  url: "srt://some.online.radio"                  # Input stream URL or file path decoded by FFmpeg.
 
-# VLX Connector configuration (IPC locally for VisionBridge)
-# Enables IPC JSON command routing to VLX_VisionBridge for JSON control commands.
+# VLX Connector Configuration (Local IPC Writer -> VLX_VisionBridge)
 connector:
-  # Requires connector_enabled: yes in modules block
-  ipc_control_out: yes
-  control_socket: "/tmp/vlx_control.sock"
+  ipc_control_out: yes                            # Enable forwarding of ipc_control actions and scene changes to VisionBridge.
+  control_socket: "/tmp/vlx_control.sock"         # Unix domain socket path shared with VLX_VisionBridge.
 
-# Discord go-live / stream-end announcement (webhook-based, fire-and-forget).
-# Go-live fires when Twitch and/or YouTube confirm live. If both go live within
-# combine_window seconds, they are merged into a single message.
-# Stream-end fires immediately per-platform (no coalescing).
+# Cross-Platform Discord Go-Live & Stream-End Announcer
+# Go-live fires when Twitch and/or YouTube confirm a live broadcast. If both go live within
+# combine_window seconds, they are coalesced into a single Discord webhook message.
 announce:
-  enable: no
-  webhook_url: "https://discord.com/api/webhooks/<id>/<token>"
-  username: "VLX Live"      # webhook display-name override (optional)
-  avatar_url: ""            # webhook avatar override; empty = webhook default
-  combine_window: 45        # seconds to wait for a 2nd platform before sending
-  # Go-live placeholders: {platforms} {title} {url}
-  message_template: "🔴 Live now on {platforms}: {title}\n{url}"
-  end_enable: no
-  # End placeholders: {platform} {url}
-  end_message_template: "⚫ {platform} stream has ended."
-  # Rich embeds instead of plain text (coloured side-bar, title, fields, footer).
-  embed_enable: no
+  enable: no                                      # Master switch for Discord webhook announcements.
+  webhook_url: "https://discord.com/api/webhooks/<id>/<token>" # Discord channel webhook URL.
+  username: "VLX Live"                            # Webhook display name override (optional).
+  avatar_url: ""                                  # Webhook avatar image URL override (empty = webhook default).
+  combine_window: 45                              # Seconds to wait for a second platform before dispatching a go-live message.
+  message_template: "🔴 Live now on {platforms}: {title}\n{url}" # Go-live template placeholders: {platforms}, {title}, {url}.
+  end_enable: no                                  # Send a follow-up announcement when a stream ends.
+  end_message_template: "⚫ {platform} stream has ended." # Stream-end template placeholders: {platform}, {url}.
+  embed_enable: no                                # Format announcements as rich Discord embeds instead of plain text.
   twitch:
-    enable: yes
+    enable: yes                                   # Announce Twitch go-live / stream-end events.
   youtube:
-    enable: yes
+    enable: yes                                   # Announce YouTube go-live / stream-end events.
 
+# Always-On Management Control API (used by VLX_ChatBridge_frontend)
 control_api:
-  enable: yes
-  bind_address: "127.0.0.1"
-  port: "8760"
-  user: "chatbridge"
-  pass: "changeme"
+  enable: yes                                     # Enable the local HTTP Control API.
+  bind_address: "127.0.0.1"                       # IP address to bind the Control API to (keep on 127.0.0.1 behind the frontend proxy).
+  port: "8760"                                    # TCP port for the Control API.
+  user: "chatbridge"                              # HTTP Basic Auth username for the Control API.
+  pass: "changeme"                                # HTTP Basic Auth password for the Control API.

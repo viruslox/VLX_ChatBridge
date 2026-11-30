@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"VLX_ChatBridge/internal/core/config"
@@ -46,6 +47,7 @@ type Client struct {
 	pollingInterval time.Duration
 	hub             *websocket.Hub
 	db              *database.DB
+	cmdMu           sync.RWMutex
 	commands        twitch.AudioCommandsMap
 	logger          *zap.Logger
 	limiter         *rate.Limiter // Rate Limiter
@@ -61,6 +63,19 @@ func (c *Client) SetAnnouncer(a *announcer.Announcer) {
 		return
 	}
 	c.announcer = a
+}
+
+// UpdateCommands safely updates the active YouTube audio/action command map at runtime.
+func (c *Client) UpdateCommands(cmds twitch.AudioCommandsMap) {
+	if c == nil {
+		return
+	}
+	c.cmdMu.Lock()
+	c.commands = cmds
+	c.cmdMu.Unlock()
+	if c.logger != nil {
+		c.logger.Info("YouTube commands updated via hot reload")
+	}
 }
 
 func NewClient(cfg *config.Config, hub *websocket.Hub, db *database.DB, commands twitch.AudioCommandsMap, logger *zap.Logger) (*Client, error) {
@@ -389,7 +404,9 @@ func (c *Client) handleCommand(message string, author *youtube.LiveChatMessageAu
 	commandName, _, _ := strings.Cut(message[1:], " ")
 	commandName = strings.ToLower(commandName)
 
+	c.cmdMu.RLock()
 	cmdData, exists := c.commands[commandName]
+	c.cmdMu.RUnlock()
 	if !exists {
 		return
 	}

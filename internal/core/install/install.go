@@ -21,8 +21,21 @@ func Run() {
 	binDir := filepath.Join(baseDir, "bin")
 	etcDir := filepath.Join(baseDir, "etc")
 	varDir := filepath.Join(baseDir, "var")
+	staticDir := filepath.Join(baseDir, "static")
 
-	dirs := []string{baseDir, binDir, etcDir, varDir}
+	dirs := []string{
+		baseDir,
+		binDir,
+		etcDir,
+		varDir,
+		staticDir,
+		filepath.Join(staticDir, "alerts"),
+		filepath.Join(staticDir, "chat", "everyone"),
+		filepath.Join(staticDir, "chat", "subscribers"),
+		filepath.Join(staticDir, "chat", "vips"),
+		filepath.Join(staticDir, "chat", "owner"),
+		filepath.Join(staticDir, "chat", "announcements"),
+	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			log.Fatalf("Failed to create directory %s: %v", dir, err)
@@ -56,7 +69,8 @@ func Run() {
 		log.Printf("Warning: Frontend executable not found at %s. Skipping frontend install.", frontendExePath)
 	}
 
-	// 4. Configuration Merging
+	// 4. Static Assets & Configuration Merging
+	installStaticAssets(filepath.Dir(exeDir), exeDir, staticDir)
 	handleConfigurationFiles(etcDir)
 
 	// 5. User Prompt & Management
@@ -84,6 +98,42 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	}
 
 	return out.Sync()
+}
+
+func installStaticAssets(parentDir, exeDir, destStaticDir string) {
+	candidates := []string{
+		filepath.Join(parentDir, "static"),
+		filepath.Join(exeDir, "static"),
+		"static",
+	}
+	var srcStatic string
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && info.IsDir() {
+			srcStatic = c
+			break
+		}
+	}
+	if srcStatic == "" {
+		log.Println("Warning: static/ directory not found near installer binary; skipping static overlay copy.")
+		return
+	}
+
+	entries, err := os.ReadDir(srcStatic)
+	if err != nil {
+		log.Printf("Warning: Failed to read static directory %s: %v", srcStatic, err)
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		srcFile := filepath.Join(srcStatic, entry.Name())
+		dstFile := filepath.Join(destStaticDir, entry.Name())
+		if err := copyFile(srcFile, dstFile, 0644); err != nil {
+			log.Printf("Warning: Failed to copy static asset %s: %v", entry.Name(), err)
+		}
+	}
+	fmt.Println("Installed static overlay templates to", destStaticDir)
 }
 
 // configuration merging logic

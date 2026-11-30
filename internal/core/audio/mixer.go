@@ -64,6 +64,18 @@ func (m *Mixer) Start() error {
 	return nil
 }
 
+// SetVolume updates the mixer's master volume (0..100) dynamically at runtime.
+func (m *Mixer) SetVolume(v int) {
+	if v < 0 {
+		v = 0
+	} else if v > 100 {
+		v = 100
+	}
+	m.mu.Lock()
+	m.volume = v
+	m.mu.Unlock()
+}
+
 func (m *Mixer) readLoop() {
 	for {
 		select {
@@ -84,12 +96,6 @@ func (m *Mixer) readLoop() {
 func (m *Mixer) mixLoop() {
 	ticker := time.NewTicker(time.Millisecond * tickRateMs)
 	defer ticker.Stop()
-
-	volumeConfig := m.volume
-	if volumeConfig == 0 {
-		volumeConfig = 75 // fallback
-	}
-	baseVolumeMultiplier := float64(volumeConfig) / 100.0
 
 	// Calculate filter coefficients for envelope tracking
 	attackCoef := math.Exp(-1.0 / (sampleRate * (attackTimeMs / 1000.0)))
@@ -147,6 +153,11 @@ func (m *Mixer) mixLoop() {
 				buf.Read(chunk)
 				chunks[i] = chunk
 			}
+			volumeConfig := m.volume
+			if volumeConfig < 0 {
+				volumeConfig = 75
+			}
+			baseVolumeMultiplier := float64(volumeConfig) / 100.0
 			m.mu.Unlock()
 
 			mixedChunk := make([]byte, chunkSize)

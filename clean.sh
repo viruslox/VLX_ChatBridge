@@ -1,24 +1,16 @@
 #!/bin/bash
 set -e
 
-echo "Cleaning ChatBridge build artifacts and caches..."
+echo "Cleaning VLX_ChatBridge build artifacts and caches..."
 
-# Remove main build outputs
+# Remove main build outputs and stray directories
+rm -rf build/ bin/ godave/
 rm -f VLX_ChatBridge VLX_ChatBridge_frontend chatbridge
 
 # Remove frontend artifacts
-rm -rf frontend_app/node_modules/
-rm -rf frontend_app/dist/
-rm -rf frontend_app/.svelte-kit/
-rm -rf node_modules/
-rm -rf internal/ui/dist/
+rm -rf frontend_app/node_modules/ frontend_app/dist/ frontend_app/.svelte-kit/ node_modules/ internal/ui/dist/
 
 # Clean common IDE / temporary files
-find . -name "*.test" -type f -delete
-find . -name "*.out" -type f -delete
-find . -name "*.swp" -type f -delete
-find . -name "*~" -type f -delete
-find . -name ".DS_Store" -type f -delete
-find . -name ".goutputstream-*" -type f -delete
+find . \( -name "*.test" -o -name "*.out" -o -name "*.swp" -o -name "*~" -o -name ".DS_Store" -o -name ".goutputstream-*" \) -type f -delete 2>/dev/null || true
 
 echo "Clean complete."

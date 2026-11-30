@@ -8,15 +8,13 @@ VLX ChatBridge translates platform events (Twitch, YouTube chat/events, Discord 
 
 ## 1. File-based Command System
 
-To add a command, drop a `.json` file inside `static/chat/`. The base name of the file becomes the command name (e.g., `camera1.json` becomes `!camera1`).
+To add a command, drop a `.json` or media file inside one of the permission folders under `static/chat/`:
+- `static/chat/owner/<name>.json` (or `owner_<name>.json`) — Broadcaster-only command (executable via chat, Discord `/run`, or the Web GUI).
+- `static/chat/vips/<name>.json` — VIP / Moderator command.
+- `static/chat/subscribers/<name>.json` — Subscriber-only command.
+- `static/chat/everyone/<name>.json` — Available to everyone.
 
-### Permissions by Prefix
-- `owner_<name>.json` — Broadcaster-only command (executable via chat or Discord `/run`).
-- `sub_<name>.json` — Subscriber-only command.
-- `vip_<name>.json` — VIP-only command.
-- `<name>.json` (no prefix) — Available to everyone.
-
-> **Discord Execution:** All `owner_` prefixed commands are natively executable by the server owner via the `/run <command>` slash command in Discord.
+> **Discord & Web GUI Execution:** All commands can be inspected, hot-reloaded, and executed directly from the **Commands & Actions** tab in the ChatBridge Web GUI (`VLX_ChatBridge_frontend`), and `owner` commands are executable via the `/run <command>` slash command in Discord.
 
 ### Command Structure (`multi_action`)
 A standard API command uses `multi_action` structure to issue one or more actions sequentially or in parallel.
@@ -141,4 +139,23 @@ Use `"transport": "webhook"`.
 
 If you just want an alert (sound or video) to play on stream and in Discord when someone types a command, you don't need `multi_action`. Just place the media file (`.mp3`, `.wav`, `.mp4`, `.webm`) in `static/chat/`. 
 
-To configure permissions, prefix it: `owner_fart.mp3`. When the owner types `!fart` (or runs `/run fart` in Discord), the media will play. No `.json` file is required for simple media alerts.
+To configure permissions, place the file in `static/chat/owner/` (or prefix it: `owner_fart.mp3`). When the owner types `!fart` (or runs `/run fart` in Discord or clicks **Run** in the Web GUI), the media will play. No `.json` file is required for simple media alerts.
+
+---
+
+## 5. Control API REST Surface (`127.0.0.1:8760`)
+
+The always-on Control API (used by `VLX_ChatBridge_frontend`) exposes the following authenticated endpoints:
+
+| Method & Path | Purpose |
+| :--- | :--- |
+| `GET /health` | Unauthenticated health check (`{"status":"ok"}`). |
+| `GET /api/status` | Returns top-level module states, all 24 feature flags, and current audio volumes (`overlay.alerts.volume`, `overlay.chat.volume`, `overlay.scenes.volume`, `streaming.volume`). |
+| `POST /api/module` | Enable/disable a top-level module live and persist to `chatbridge.settings` (`{"name":"ChatFlow","enabled":true}`). |
+| `POST /api/feature` | Toggle a submodule/feature flag live in memory and persist to `chatbridge.settings` (`{"key":"overlay.alerts.discord","enabled":true}`). |
+| `POST /api/volume` | Adjust an overlay or SRT mixer volume (`0..100`) live in memory and persist to `chatbridge.settings` (`{"key":"streaming.volume","value":80}`). |
+| `POST /api/alert` | Trigger a test alert (audio + HTML overlay). |
+| `GET /api/commands` | List all scanned commands from `static/chat/{everyone,subscribers,vips,owner}`. |
+| `POST /api/commands/run` | Execute a command by name (`{"name":"!cam1"}`), dispatching IPC, webhooks, or audio/video alerts. |
+| `POST /api/commands/reload` | Hot-reload `static/chat/` into active Twitch and YouTube clients without restarting `ChatFlow`. |
+| `POST /api/shutdown` | Trigger graceful service shutdown (relaunched by systemd). |

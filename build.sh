@@ -27,6 +27,10 @@ cleanup_build_temp() {
 }
 trap cleanup_build_temp EXIT
 
+if [ -z "${PKG_CONFIG_PATH:-}" ] || [[ ":${PKG_CONFIG_PATH}:" != *":$HOME/.local/lib/pkgconfig:"* ]]; then
+    export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+fi
+
 echo "Building VLX_ChatBridge..."
 go build -o ./VLX_ChatBridge ./cmd/chatbridge
 
@@ -38,7 +42,7 @@ if command -v npm >/dev/null 2>&1; then
     rm -rf internal/ui/dist/*
     cp -r frontend_app/dist/* internal/ui/dist/
   else
-    TMP_FRONTEND="$(mktemp -d /tmp/vlx_chatbridge_ui.XXXXXX)"
+    TMP_FRONTEND="$(mktemp -d "${TMPDIR:-/tmp}/vlx_chatbridge_ui.XXXXXX")"
     cp -r frontend_app/. "${TMP_FRONTEND}/"
     ( cd "${TMP_FRONTEND}" && npm ci --no-fund --no-audit && npm run build )
     mkdir -p internal/ui/dist

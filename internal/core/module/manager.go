@@ -147,6 +147,13 @@ func (m *Manager) IsRunning(name string) bool {
 	return false
 }
 
+// GetModule returns a registered module by name, or nil if not found.
+func (m *Manager) GetModule(name string) Module {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.modules[name]
+}
+
 // Statuses returns a snapshot of every registered module's run state.
 func (m *Manager) Statuses() []ModuleStatus {
 	m.mu.Lock()

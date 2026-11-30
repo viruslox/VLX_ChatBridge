@@ -57,7 +57,7 @@ flowchart LR
     CB   <-- "voice + chat" --> DC
 ```
 
-**ChatBridge's role in the ecosystem:** ChatBridge is the control and engagement plane. It ingests platform events and chat commands and routes them outward: **IPC (Unix socket)** to VisionBridge for zero-latency scene control, and **HTTP relay calls** to FrameFlow for IRL backpack control. It is also the **telemetry sink** — the SBC POSTs GPS/speed data to ChatBridge, which broadcasts it to overlays at 60 fps. The canonical inter-service contracts are specified in **[docs/ARCHITECTURE.md → VLX Stream Flow contracts](docs/ARCHITECTURE.md#vlx-stream-flow-contracts)**.
+**ChatBridge's role in the ecosystem:** ChatBridge is the control and engagement plane. It ingests platform events and chat commands and routes them outward: **IPC (Unix socket)** to VisionBridge for zero-latency scene control, and **HTTP relay calls** to FrameFlow for IRL backpack control. It is also the **telemetry sink** — the SBC POSTs GPS/speed data to ChatBridge, which broadcasts it to overlays at 60 fps. The canonical inter-service contracts are specified in **[ARCHITECTURE.md → VLX Stream Flow contracts](ARCHITECTURE.md#vlx-stream-flow-contracts)**.
 
 ---
 
@@ -84,8 +84,8 @@ All six modules can be toggled on the fly via the `modules` block, so the server
 - **YouTube:** live polling for Super Chats, Stickers, Memberships.
 - **Overlays:** Alerts, Chat Media, Emote Wall, GPS, and Scenes.
 - **Smart rate limiting & persistence:** token buckets for API quotas; SQLite for state/tokens.
-- **Dynamic command generation:** drop files into permission folders (`everyone`, `subscribers`, `vips`); the `owner_` prefix enforces broadcaster-only access.
-- **Ecosystem command routing:** chat commands route via **IPC** to VisionBridge (scene control) and via **HTTP relay** to FrameFlow (backpack control).
+- **Dynamic command generation:** drop files into permission folders (`everyone`, `subscribers`, `vips`, `owner`); files in `owner/` (or with the `owner_` prefix) enforce broadcaster-only access.
+- **Ecosystem command routing:** chat commands route via **IPC** to VisionBridge (scene control) and via **HTTP relay** to FrameFlow (backpack control), and can also be triggered with one click from the Web GUI's **Commands & Actions** tab.
 
 ### Advanced audio engine
 Direct internal audio decoding, dynamic equal-power volume balancing, envelope-based noise gating, a zero-latency feed-forward compressor, and soft-clip peak limiting.
@@ -179,7 +179,6 @@ server:
     - "http://127.0.0.1:8000"
   # Serves scenes/emotes overlays AND ingests FrameFlow telemetry at http://10.1.10.1:<port>/api/gps
   port: "8000"
-  test_port: "8001"
 
 twitch:
   client_id: "YOUR_TWITCH_APP_CLIENT_ID"
@@ -305,9 +304,9 @@ ChatBridge parses text files dropped into `static/chat/` to generate commands on
   ]
 }
 ```
-Supported targets/actions map to the [Connector contract](docs/ARCHITECTURE.md#1-connector-ipc-contract--chatbridge--visionbridge): `target: stream`, `target: overlay@layerN`, `target: volume@layerN`, and `action: reload` with `target: chromium`.
+Supported targets/actions map to the [Connector contract](ARCHITECTURE.md#1-connector-ipc-contract--chatbridge--visionbridge): `target: stream`, `target: overlay@layerN`, `target: volume@layerN`, and `action: reload` with `target: chromium`.
 
-**2. FrameFlow control (HTTP relay)** — create `static/chat/owner_cam_start.json`. Target the FrameFlow **Server relay** on port **9090** (not `8080`, which is the FrameFlow UI), using a real relay verb:
+**2. FrameFlow control (HTTP relay)** — create `static/chat/owner/cam_start.json`. Target the FrameFlow **Server relay** on port **9090** (not `8080`, which is the FrameFlow UI), using a real relay verb:
 ```json
 {
   "description": "Start field unit camera",
@@ -324,7 +323,7 @@ Supported targets/actions map to the [Connector contract](docs/ARCHITECTURE.md#1
   ]
 }
 ```
-> Valid relay verbs: `cameraman/{start,stop,status}`, `mediamtx/{start,stop,status}`, `gps/{start,stop,status}`, `frameflow/{client,ap,bonding}/…`. See the [Command/webhook contract](docs/ARCHITECTURE.md#2-command--webhook-contract-chatbridge--frameflow).
+> Valid relay verbs: `cameraman/{start,stop,status}`, `mediamtx/{start,stop,status}`, `gps/{start,stop,status}`, `frameflow/{client,ap,bonding}/…`. See the [Command/webhook contract](ARCHITECTURE.md#2-command--webhook-contract-chatbridge--frameflow).
 
 ### Stealth mode (auto_delete)
 Commands support `"auto_delete": true` to silently execute commands: ChatBridge uses DB-refreshed Helix tokens to delete the invoking chat message.
@@ -347,11 +346,10 @@ Commands support `"auto_delete": true` to silently execute commands: ChatBridge 
 Configure `announce` to notify Discord when streams go live or end. If Twitch and YouTube go live within `combine_window` seconds, they merge into a single webhook; rich embeds are optional (`embed_enable`).
 
 ### Running as a service (systemd)
+Running `sudo ./VLX_ChatBridge install` automatically installs `/opt/VLX_ChatBridge` (including `static/` overlays and `static/chat/{everyone,subscribers,vips,owner,announcements}` folders) and enables `/etc/systemd/system/chatbridge.service`:
 ```bash
-mkdir -p ~/.config/systemd/user/
-cp scripts/vlx_chatbridge.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now vlx_chatbridge.service
+sudo systemctl status chatbridge.service
+sudo systemctl restart chatbridge.service
 ```
 
 ---

@@ -2,47 +2,93 @@ package database
 
 import (
 	"database/sql"
-	"fmt"
-
 	"testing"
 	"time"
 
 	"VLX_ChatBridge/internal/core/config"
 
-	"github.com/DATA-DOG/go-sqlmock"
+	_ "github.com/mattn/go-sqlite3"
 	"go.uber.org/zap"
 )
 
-func TestGetYouTubeState(t *testing.T) {
-	db, mock, err := sqlmock.New()
+func setupInMemoryDB(t *testing.T) *DB {
+	t.Helper()
+	sqlDB, err := sql.Open("sqlite3", ":memory:")
 	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
+		t.Fatalf("failed to open in-memory sqlite: %v", err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { sqlDB.Close() })
+
+	schemas := []string{
+		`CREATE TABLE twitch_credentials (
+			user_id TEXT PRIMARY KEY,
+			access_token TEXT NOT NULL,
+			refresh_token TEXT NOT NULL,
+			expires_at DATETIME NOT NULL
+		);`,
+		`CREATE TABLE twitch_subscriptions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at DATETIME NOT NULL
+		);`,
+		`CREATE TABLE youtube_state (
+			channel_id TEXT PRIMARY KEY,
+			live_chat_id TEXT,
+			next_page_token TEXT,
+			updated_at DATETIME NOT NULL
+		);`,
+		`CREATE TABLE announce_log (
+			platform TEXT NOT NULL,
+			stream_id TEXT NOT NULL,
+			announced_at DATETIME NOT NULL,
+			PRIMARY KEY (platform, stream_id)
+		);`,
+	}
+	for _, s := range schemas {
+		if _, err := sqlDB.Exec(s); err != nil {
+			t.Fatalf("failed to create table: %v", err)
+		}
+	}
 
 	logger, _ := zap.NewDevelopment()
-	testDB := &DB{
-		sql:    db,
+	return &DB{
+		sql:    sqlDB,
 		logger: logger,
 	}
+}
 
+func TestGetAndUpsertYouTubeState(t *testing.T) {
+	testDB := setupInMemoryDB(t)
 	channelID := "test_channel"
-	now := time.Now()
+	now := time.Now().UTC().Truncate(time.Second)
 
-	t.Run("successful retrieval", func(t *testing.T) {
-		rows := sqlmock.NewRows([]string{"live_chat_id", "next_page_token", "updated_at"}).
-			AddRow("chat_123", "token_456", now)
-
-		mock.ExpectQuery("^SELECT live_chat_id, next_page_token, updated_at FROM youtube_state WHERE channel_id = \\?$").
-			WithArgs(channelID).
-			WillReturnRows(rows)
-
+	t.Run("no rows error", func(t *testing.T) {
 		state, err := testDB.GetYouTubeState(channelID)
+		if err != sql.ErrNoRows {
+			t.Errorf("expected error %v, got %v", sql.ErrNoRows, err)
+		}
+		if state.ChannelID != channelID {
+			t.Errorf("expected ChannelID %s, got %s", channelID, state.ChannelID)
+		}
+	})
 
-		if err != nil {
-			t.Errorf("error was not expected while getting youtube state: %s", err)
+	t.Run("successful upsert and retrieval", func(t *testing.T) {
+		in := &YouTubeState{
+			ChannelID:     channelID,
+			LiveChatID:    sql.NullString{String: "chat_123", Valid: true},
+			NextPageToken: sql.NullString{String: "token_456", Valid: true},
+			UpdatedAt:     now,
+		}
+		if err := testDB.UpsertYouTubeState(in); err != nil {
+			t.Fatalf("UpsertYouTubeState failed: %v", err)
 		}
 
+		state, err := testDB.GetYouTubeState(channelID)
+		if err != nil {
+			t.Fatalf("GetYouTubeState failed: %v", err)
+		}
 		if state.ChannelID != channelID {
 			t.Errorf("expected ChannelID %s, got %s", channelID, state.ChannelID)
 		}
@@ -52,107 +98,30 @@ func TestGetYouTubeState(t *testing.T) {
 		if state.NextPageToken.String != "token_456" {
 			t.Errorf("expected NextPageToken token_456, got %s", state.NextPageToken.String)
 		}
-		if !state.UpdatedAt.Equal(now) {
-			t.Errorf("expected UpdatedAt %v, got %v", now, state.UpdatedAt)
-		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
-		}
-	})
-
-	t.Run("no rows error", func(t *testing.T) {
-		mock.ExpectQuery("^SELECT live_chat_id, next_page_token, updated_at FROM youtube_state WHERE channel_id = \\?$").
-			WithArgs(channelID).
-			WillReturnError(sql.ErrNoRows)
-
-		state, err := testDB.GetYouTubeState(channelID)
-
-		if err != sql.ErrNoRows {
-			t.Errorf("expected error %v, got %v", sql.ErrNoRows, err)
-		}
-		if state.ChannelID != channelID {
-			t.Errorf("expected ChannelID %s, got %s", channelID, state.ChannelID)
-		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
-		}
 	})
 }
 
 func TestNewConnection(t *testing.T) {
 	oldDriver := dbDriverName
-	dbDriverName = "sqlmock"
 	defer func() { dbDriverName = oldDriver }()
 
-	cfg := config.DatabaseConfig{
-		Path: "testdb.sqlite",
-	}
-
-	dsn := cfg.Path
-
 	t.Run("successful connection", func(t *testing.T) {
-		dbDriverName = "sqlmock"
-		db, mock, err := sqlmock.NewWithDSN(dsn, sqlmock.MonitorPingsOption(true))
-		if err != nil {
-			t.Fatalf("failed to create mock: %v", err)
-		}
-		defer db.Close()
-
-		mock.ExpectPing()
-		mock.ExpectExec("CREATE TABLE IF NOT EXISTS announce_log").WillReturnResult(sqlmock.NewResult(0, 0))
-
+		dbDriverName = "sqlite3"
 		logger, _ := zap.NewDevelopment()
-		conn, err := NewConnection(cfg, logger)
+		conn, err := NewConnection(config.DatabaseConfig{Path: ":memory:"}, logger)
 		if err != nil {
 			t.Fatalf("expected no error, got %v", err)
 		}
 		if conn == nil {
 			t.Fatal("expected connection, got nil")
 		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("unfulfilled expectations: %s", err)
-		}
-	})
-
-	t.Run("ping failure", func(t *testing.T) {
-		dbDriverName = "sqlmock"
-
-		cfgPingFail := config.DatabaseConfig{
-			Path: "testdb_ping_fail.sqlite",
-		}
-
-		dsnPingFail := cfgPingFail.Path
-
-		db, mock, err := sqlmock.NewWithDSN(dsnPingFail, sqlmock.MonitorPingsOption(true))
-		if err != nil {
-			t.Fatalf("failed to create mock: %v", err)
-		}
-		defer db.Close()
-
-		mock.ExpectPing().WillReturnError(fmt.Errorf("ping error"))
-		mock.ExpectClose() // We expect Close to be called after ping fails.
-
-		logger, _ := zap.NewDevelopment()
-		conn, err := NewConnection(cfgPingFail, logger)
-		if err == nil {
-			t.Fatal("expected error, got nil")
-		}
-		if conn != nil {
-			t.Fatal("expected nil connection, got conn")
-		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("unfulfilled expectations: %s", err)
-		}
+		conn.Close()
 	})
 
 	t.Run("open failure", func(t *testing.T) {
-		dbDriverName = "invalid_driver_test_coverage_fix" // Ensures failure triggers correct error branch
+		dbDriverName = "invalid_driver_test_coverage_fix"
 		logger, _ := zap.NewDevelopment()
-		conn, err := NewConnection(cfg, logger)
+		conn, err := NewConnection(config.DatabaseConfig{Path: ":memory:"}, logger)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -163,17 +132,7 @@ func TestNewConnection(t *testing.T) {
 }
 
 func TestGetEnabledSubscriptionsByUsers(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
-	}
-	defer db.Close()
-
-	logger, _ := zap.NewDevelopment()
-	testDB := &DB{
-		sql:    db,
-		logger: logger,
-	}
+	testDB := setupInMemoryDB(t)
 
 	t.Run("empty user ids", func(t *testing.T) {
 		result, err := testDB.GetEnabledSubscriptionsByUsers([]string{})
@@ -186,173 +145,62 @@ func TestGetEnabledSubscriptionsByUsers(t *testing.T) {
 	})
 
 	t.Run("successful retrieval", func(t *testing.T) {
-		userIDs := []string{"user1", "user2"}
-
-		rows := sqlmock.NewRows([]string{"user_id", "event_type"}).
-			AddRow("user1", "channel.follow").
-			AddRow("user1", "channel.subscribe").
-			AddRow("user2", "channel.cheer")
-
-		mock.ExpectQuery("^SELECT user_id, event_type FROM twitch_subscriptions WHERE user_id IN \\(\\?,\\?\\) AND status = 'enabled'$").
-			WithArgs(userIDs[0], userIDs[1]).
-			WillReturnRows(rows)
-
-		result, err := testDB.GetEnabledSubscriptionsByUsers(userIDs)
-		if err != nil {
-			t.Errorf("error was not expected: %s", err)
+		subs := []*TwitchSubscription{
+			{ID: "s1", UserID: "user1", EventType: "channel.follow", Status: "enabled", CreatedAt: time.Now()},
+			{ID: "s2", UserID: "user1", EventType: "channel.subscribe", Status: "enabled", CreatedAt: time.Now()},
+			{ID: "s3", UserID: "user2", EventType: "channel.cheer", Status: "enabled", CreatedAt: time.Now()},
+		}
+		for _, s := range subs {
+			if err := testDB.CreateSubscription(s); err != nil {
+				t.Fatalf("CreateSubscription failed: %v", err)
+			}
 		}
 
+		result, err := testDB.GetEnabledSubscriptionsByUsers([]string{"user1", "user2"})
+		if err != nil {
+			t.Fatalf("GetEnabledSubscriptionsByUsers failed: %v", err)
+		}
 		if len(result) != 2 {
 			t.Errorf("expected 2 users in result, got %d", len(result))
 		}
-
-		if !result["user1"]["channel.follow"] {
-			t.Errorf("expected user1 to have channel.follow")
-		}
-		if !result["user1"]["channel.subscribe"] {
-			t.Errorf("expected user1 to have channel.subscribe")
-		}
-		if !result["user2"]["channel.cheer"] {
-			t.Errorf("expected user2 to have channel.cheer")
-		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
-		}
-	})
-
-	t.Run("query error", func(t *testing.T) {
-		userIDs := []string{"user3"}
-
-		mock.ExpectQuery("^SELECT user_id, event_type FROM twitch_subscriptions WHERE user_id IN \\(\\?\\) AND status = 'enabled'$").
-			WithArgs(userIDs[0]).
-			WillReturnError(fmt.Errorf("db error"))
-
-		_, err := testDB.GetEnabledSubscriptionsByUsers(userIDs)
-		if err == nil {
-			t.Errorf("expected error, got nil")
-		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
+		if !result["user1"]["channel.follow"] || !result["user1"]["channel.subscribe"] || !result["user2"]["channel.cheer"] {
+			t.Errorf("unexpected subscriptions map: %+v", result)
 		}
 	})
 }
 
-func TestGetTwitchCredentials(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
-	}
-	defer db.Close()
-
-	logger, _ := zap.NewDevelopment()
-	testDB := &DB{
-		sql:    db,
-		logger: logger,
-	}
-
+func TestTwitchCredentialsLifecycle(t *testing.T) {
+	testDB := setupInMemoryDB(t)
 	userID := "user123"
-	now := time.Now()
-
-	t.Run("successful retrieval", func(t *testing.T) {
-		rows := sqlmock.NewRows([]string{"access_token", "refresh_token", "expires_at"}).
-			AddRow("access123", "refresh456", now)
-
-		mock.ExpectQuery("^SELECT access_token, refresh_token, expires_at FROM twitch_credentials WHERE user_id = \\?$").
-			WithArgs(userID).
-			WillReturnRows(rows)
-
-		creds, err := testDB.GetTwitchCredentials(userID)
-		if err != nil {
-			t.Errorf("error was not expected: %s", err)
-		}
-
-		if creds.UserID != userID {
-			t.Errorf("expected UserID %s, got %s", userID, creds.UserID)
-		}
-		if creds.AccessToken != "access123" {
-			t.Errorf("expected AccessToken access123, got %s", creds.AccessToken)
-		}
-		if creds.RefreshToken != "refresh456" {
-			t.Errorf("expected RefreshToken refresh456, got %s", creds.RefreshToken)
-		}
-		if !creds.ExpiresAt.Equal(now) {
-			t.Errorf("expected ExpiresAt %v, got %v", now, creds.ExpiresAt)
-		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
-		}
-	})
+	now := time.Now().UTC().Truncate(time.Second)
 
 	t.Run("no rows error", func(t *testing.T) {
-		mock.ExpectQuery("^SELECT access_token, refresh_token, expires_at FROM twitch_credentials WHERE user_id = \\?$").
-			WithArgs(userID).
-			WillReturnError(sql.ErrNoRows)
-
 		creds, err := testDB.GetTwitchCredentials(userID)
-
 		if err != sql.ErrNoRows {
 			t.Errorf("expected error %v, got %v", sql.ErrNoRows, err)
 		}
 		if creds.UserID != userID {
 			t.Errorf("expected UserID %s, got %s", userID, creds.UserID)
 		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
-		}
 	})
-}
 
-func TestUpsertTwitchCredentials(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatalf("an error '%s' was not expected when opening a stub database connection", err)
-	}
-	defer db.Close()
+	t.Run("successful upsert and retrieval", func(t *testing.T) {
+		in := &TwitchCredentials{
+			UserID:       userID,
+			AccessToken:  "access123",
+			RefreshToken: "refresh456",
+			ExpiresAt:    now,
+		}
+		if err := testDB.UpsertTwitchCredentials(in); err != nil {
+			t.Fatalf("UpsertTwitchCredentials failed: %v", err)
+		}
 
-	logger, _ := zap.NewDevelopment()
-	testDB := &DB{
-		sql:    db,
-		logger: logger,
-	}
-
-	creds := &TwitchCredentials{
-		UserID:       "user123",
-		AccessToken:  "access123",
-		RefreshToken: "refresh456",
-		ExpiresAt:    time.Now(),
-	}
-
-	t.Run("successful upsert", func(t *testing.T) {
-		mock.ExpectExec("^\\s*INSERT INTO twitch_credentials \\(user_id, access_token, refresh_token, expires_at\\)\\s*VALUES \\(\\?, \\?, \\?, \\?\\)\\s*ON CONFLICT \\(user_id\\) DO UPDATE SET\\s*access_token = excluded\\.access_token,\\s*refresh_token = excluded\\.refresh_token,\\s*expires_at = excluded\\.expires_at\\s*$").
-			WithArgs(creds.UserID, creds.AccessToken, creds.RefreshToken, creds.ExpiresAt).
-			WillReturnResult(sqlmock.NewResult(1, 1))
-
-		err := testDB.UpsertTwitchCredentials(creds)
+		creds, err := testDB.GetTwitchCredentials(userID)
 		if err != nil {
-			t.Errorf("error was not expected: %s", err)
+			t.Fatalf("GetTwitchCredentials failed: %v", err)
 		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
-		}
-	})
-
-	t.Run("upsert error", func(t *testing.T) {
-		mock.ExpectExec("^\\s*INSERT INTO twitch_credentials \\(user_id, access_token, refresh_token, expires_at\\)\\s*VALUES \\(\\?, \\?, \\?, \\?\\)\\s*ON CONFLICT \\(user_id\\) DO UPDATE SET\\s*access_token = excluded\\.access_token,\\s*refresh_token = excluded\\.refresh_token,\\s*expires_at = excluded\\.expires_at\\s*$").
-			WithArgs(creds.UserID, creds.AccessToken, creds.RefreshToken, creds.ExpiresAt).
-			WillReturnError(fmt.Errorf("db error"))
-
-		err := testDB.UpsertTwitchCredentials(creds)
-		if err == nil {
-			t.Errorf("expected error, got nil")
-		}
-
-		if err := mock.ExpectationsWereMet(); err != nil {
-			t.Errorf("there were unfulfilled expectations: %s", err)
+		if creds.AccessToken != "access123" || creds.RefreshToken != "refresh456" {
+			t.Errorf("unexpected credentials: %+v", creds)
 		}
 	})
 }

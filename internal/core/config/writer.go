@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -81,6 +82,59 @@ func SetBoolByPath(configPath string, keys []string, enabled bool) error {
 		return err
 	}
 	leaf.Value = yesNo(enabled)
+
+	out, err := yaml.Marshal(&root)
+	if err != nil {
+		return fmt.Errorf("failed to serialize settings file: %w", err)
+	}
+
+	stat, err := os.Stat(configPath)
+	mode := os.FileMode(0o644)
+	if err == nil {
+		mode = stat.Mode()
+	}
+
+	tmp := configPath + ".tmp"
+	if err := os.WriteFile(tmp, out, mode); err != nil {
+		return fmt.Errorf("failed to write temporary settings file: %w", err)
+	}
+	if err := os.Rename(tmp, configPath); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("failed to replace settings file: %w", err)
+	}
+	return nil
+}
+
+// SetIntByPath atomically sets an integer scalar identified by a dotted key path
+// (e.g. []string{"overlay","alerts","volume"}) in the settings file, preserving
+// YAML comments, key order, and unexpanded ${ENV} variables.
+func SetIntByPath(configPath string, keys []string, val int) error {
+	if len(keys) == 0 {
+		return fmt.Errorf("empty settings key path")
+	}
+
+	writeMu.Lock()
+	defer writeMu.Unlock()
+
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("failed to read settings file: %w", err)
+	}
+
+	var root yaml.Node
+	if err := yaml.Unmarshal(data, &root); err != nil {
+		return fmt.Errorf("failed to parse settings file: %w", err)
+	}
+	if len(root.Content) == 0 || root.Content[0].Kind != yaml.MappingNode {
+		return fmt.Errorf("settings file root is not a YAML mapping")
+	}
+
+	leaf, err := findScalar(root.Content[0], keys)
+	if err != nil {
+		return err
+	}
+	leaf.Value = strconv.Itoa(val)
+	leaf.Tag = "!!int"
 
 	out, err := yaml.Marshal(&root)
 	if err != nil {

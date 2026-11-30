@@ -16,11 +16,31 @@ export function toggleFeature(key, enabled) {
   return post("api/feature", { key, enabled });
 }
 
+export function setVolume(key, value) {
+  return post("api/volume", { key, value: Number(value) });
+}
+
+export function triggerAlert() {
+  return post("api/alert", {});
+}
+
+export async function getCommands() {
+  const r = await fetch("api/commands");
+  if (!r.ok) throw new Error("commands request failed: " + r.status);
+  return r.json();
+}
+
+export function runCommand(name) {
+  return post("api/commands/run", { name });
+}
+
+export function reloadCommands() {
+  return post("api/commands/reload", {});
+}
+
 export function shutdown() {
   return post("api/shutdown", {});
 }
-
-
 
 async function post(url, body) {
   const r = await fetch(url, {

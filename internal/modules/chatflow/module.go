@@ -1,7 +1,6 @@
 package chatflow
 
 import (
-	"encoding/json"
 	"fmt"
 	"html/template"
 	"log"
@@ -70,9 +69,6 @@ func (m *Module) Start() error {
 	// The handlers gate on state(), so they are safe before the first Start
 	// finishes publishing resources and after a Stop tears them down.
 	m.regOnce.Do(func() {
-		m.mux.HandleFunc("/api/modules/", m.handleModuleToggle)
-		m.mux.HandleFunc("/api/alert", m.handleAlert)
-
 		wsPath := m.config.Server.WebsocketPath
 		if wsPath == "" {
 			wsPath = "/ws"
@@ -226,71 +222,74 @@ func (m *Module) Start() error {
 	return nil
 }
 
-// handleModuleToggle handles POST requests to start or stop modules dynamically.
-// Example: POST /api/modules/AudioBridge/start
-func (m *Module) handleModuleToggle(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
+// ReloadCommands scans static/chat and hot-reloads commands into the active
+// Twitch and YouTube chat clients without restarting the module.
+func (m *Module) ReloadCommands() (int, error) {
+	m.mu.RLock()
+	logger := m.logger
+	cc := m.chatClient
+	yc := m.youtubeClient
+	m.mu.RUnlock()
+
+	if logger == nil {
+		logger, _ = zap.NewProduction()
 	}
 
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/modules/"), "/")
-	if len(parts) != 2 {
-		http.Error(w, "Invalid path format. Expected /api/modules/{name}/{action}", http.StatusBadRequest)
-		return
+	baseDir := m.config.ChatBridgeDIR
+	if baseDir == "" {
+		baseDir = "."
+	}
+	chatStaticDir := filepath.Join(baseDir, "static", "chat")
+
+	cmdMap, err := twitch.ScanAudioCommands(chatStaticDir, logger)
+	if err != nil {
+		return 0, err
+	}
+	annMap, err := twitch.ScanAnnouncements(chatStaticDir, logger)
+	if err != nil && logger != nil {
+		logger.Warn("Announcements scan failed during ReloadCommands", zap.Error(err))
 	}
 
-	moduleName := parts[0]
-	action := parts[1]
-
-	switch action {
-	case "start":
-		go func() {
-			if err := m.controller.StartModule(moduleName); err != nil {
-				log.Printf("Failed to start module %s: %v", moduleName, err)
-			}
-		}()
-	case "stop":
-		go func() {
-			if err := m.controller.StopModule(moduleName); err != nil {
-				log.Printf("Failed to stop module %s: %v", moduleName, err)
-			}
-		}()
-	default:
-		http.Error(w, "Invalid action. Use 'start' or 'stop'", http.StatusBadRequest)
-		return
+	if cc != nil {
+		cc.UpdateCommands(cmdMap, annMap)
+	}
+	if yc != nil {
+		yc.UpdateCommands(cmdMap)
 	}
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{
-		"status":  "success",
-		"message": fmt.Sprintf("Initiated %s for module %s", action, moduleName),
-	})
+	return len(cmdMap), nil
 }
 
-// handleAlert handles POST requests to trigger an alert.
-// Example: POST /api/alert
-func (m *Module) handleAlert(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
+// BroadcastOverlay broadcasts a JSON payload to the overlay WebSocket hub if ChatFlow is running.
+func (m *Module) BroadcastOverlay(payload interface{}) {
+	started, hub, _, _ := m.state()
+	if started && hub != nil {
+		hub.BroadcastJSON(payload)
 	}
+}
 
+// TriggerTestAlert plays the test alert audio and broadcasts a test alert event to the HTML overlay.
+func (m *Module) TriggerTestAlert() {
+	started, hub, _, _ := m.state()
+	htmlEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.HTML)
+	if started && hub != nil && htmlEnabled {
+		hub.BroadcastJSON(map[string]interface{}{
+			"type":      "channel.follow",
+			"user_name": "TestAlert",
+		})
+	}
 	go func() {
-		streamingEnabled := m.config.Overlay.Alerts.Streaming
-		discordEnabled := m.config.Overlay.Alerts.Discord
-		fullPath := filepath.Join(m.config.ChatBridgeDIR, "static", "alerts", "alert.mp3")
-		err := audio.DecodeMediaToPCM("test_alert", fullPath, bool(streamingEnabled), bool(discordEnabled), m.config.Overlay.Alerts.Volume)
-		if err != nil {
+		baseDir := m.config.ChatBridgeDIR
+		if baseDir == "" {
+			baseDir = "."
+		}
+		streamingEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.Streaming)
+		discordEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.Discord)
+		fullPath := filepath.Join(baseDir, "static", "alerts", "alert.mp3")
+		if err := audio.DecodeMediaToPCM("test_alert", fullPath, streamingEnabled, discordEnabled, m.config.Overlay.Alerts.Volume); err != nil {
 			log.Printf("[ChatFlow] Error decoding alert: %v", err)
 		}
 	}()
-
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{
-		"status":  "success",
-		"message": "Alert triggered",
-	})
 }
 
 // Stop cleanly shuts down the ChatFlow components.
