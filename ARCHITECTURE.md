@@ -174,12 +174,18 @@ Direct internal decoding replaces headless browser capture. **Decoding:** FFmpeg
 
 SQLite (`chatbridge.db` in `$chatbridge_DIR/var/`) via `database/sql` + `github.com/mattn/go-sqlite3`. Tables include `twitch_credentials`, `twitch_subscriptions`, `youtube_state`, `announce_log`.
 
-## Dependency management
+## Dependency management & native deployment
 
 - Discord: `github.com/disgoorg/disgo` (with `voice.WithDaveSessionCreateFunc(golibdave.NewSession)`).
-- E2EE voice: `github.com/disgoorg/godave/golibdave` (local `libdave` v1.1.0).
+- E2EE voice: `github.com/disgoorg/godave/golibdave` (`v0.1.0`) linked via CGO against `libdave` (`v1.1.0`).
 - Twitch IRC: `github.com/gempir/go-twitch-irc/v4`.
 - Opus: `gopkg.in/hraban/opus.v2`.
+
+### Automated `libdave` provisioning & self-contained runtime
+
+1. **Pinned, idempotent user-space build (`build.sh`):** `LIBDAVE_VERSION` (`v1.1.0`) is pinned in `build.sh` in lockstep with `golibdave` in `go.mod`. Before invoking `go build`, `build.sh` checks `pkg-config --exists dave`, the installed `ModVersion`, `dave.h`, and `libdave.so`/`.a`. Only when missing, incomplete, mismatched, or forced (`--update-libdave`) does it clone/fast-forward `disgoorg/godave` into `../godave` (overridable via `GODAVE_DIR`, falling back to `${XDG_CACHE_HOME:-$HOME/.cache}/vlx_chatbridge/godave` if the parent directory is not writable) and run `libdave_install.sh` into `$HOME/.local` without root privileges.
+2. **Relocatable `RUNPATH` (`$ORIGIN/../lib`):** `VLX_ChatBridge` is linked with `CGO_LDFLAGS="-Wl,-rpath,$ORIGIN/../lib"` ahead of `dave.pc`'s `$HOME/.local/lib`. Local dev runs resolve `~/.local/lib/libdave.so`, while production runs from `/opt/VLX_ChatBridge/bin/VLX_ChatBridge` resolve `/opt/VLX_ChatBridge/lib/libdave.so` first.
+3. **Atomic installation (`internal/core/install`):** `VLX_ChatBridge install` (run as `root` via `sudo` or `su -`) locates `libdave.so` via `ldd` (with fallbacks to `SUDO_USER`, executable owner UID, `$HOME`, and standard system lib directories) and bundles it into `/opt/VLX_ChatBridge/lib/libdave.so` owned by `chatbridge_USER`. All binary and shared-library installs use temp-file + `fsync` + `chmod` + atomic `rename` (skipping identical inodes) to prevent `ETXTBSY` / `SIGBUS` when upgrading a running daemon, and to guarantee `chatbridge.service` never depends on the build user's `$HOME` permissions.
 
 ---
 

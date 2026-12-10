@@ -7,7 +7,7 @@ VLX ChatBridge integrates streaming-platform events (Twitch, YouTube) with a Dis
 
 > **NOTE:** The idea, logic, architecture, review, and validation were created by VirusLox, with code generation assisted by AI.
 
-For the full system design, see **[docs/ARCHITECTURE.md](ARCHITECTURE.md)**.
+For the full system design, see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ---
 
@@ -122,32 +122,39 @@ VLX_ChatBridge/
 
 ## System requirements
 - **OS:** Linux (tested on Debian).
-- **Dependencies:** Go 1.24+, SQLite, FFmpeg, libopus-dev, libopusfile-dev, pkg-config, cmake, clang, build-essential.
+- **Build & runtime dependencies:** Go 1.24+, SQLite, FFmpeg, `git`, `curl`, `unzip`, `libopus-dev`, `libopusfile-dev`, `pkg-config`, `cmake`, `clang`, `build-essential`, plus `nodejs` / `npm` (optional, to build the embedded Svelte 5 Web GUI).
 - *PortAudio and Chromium dependencies previously required by AudioBridge have been removed in favor of direct internal audio decoding.*
+
+```bash
+apt-get update
+apt-get install -y git golang-go clang pkg-config libopus-dev libopusfile-dev cmake build-essential curl unzip ffmpeg npm nodejs
+```
 
 ## Installation & build
 
-### 1. Install libdave (Discord voice E2EE)
-```bash
-mkdir -p ~/Projects/ && cd ~/Projects/
-git clone https://github.com/disgoorg/godave.git
-cd godave/scripts && export CC=/usr/bin/clang CXX=/usr/bin/clang
-export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$PKG_CONFIG_PATH"
-./libdave_install.sh v1.1.0
-```
+ChatBridge follows a **"Build as User, Install as Root"** workflow.
 
-### 2. Clone and build
+### 1. Clone and build (as a normal user)
 ```bash
 git clone https://github.com/viruslox/VLX_ChatBridge.git
 cd VLX_ChatBridge
-go mod tidy
 ./build.sh
 ```
 
-### 3. Deploy
+`build.sh` automatically checks `pkg-config`, `dave.h`, and `libdave.so` (Discord voice E2EE) against the pinned `LIBDAVE_VERSION` (`v1.1.0`, kept in sync with `go.mod`). If missing, incomplete, or mismatched, it clones or updates `disgoorg/godave` in the parent directory (`../godave`, falling back to `~/.cache/vlx_chatbridge/godave` if the parent directory is not writable) and installs `libdave` into `$HOME/.local` without root privileges. Subsequent builds skip this step automatically and work offline.
+
+Optional flags and environment overrides:
+- `./build.sh --update-libdave` — force a `git pull` and reinstall of `libdave`.
+- `./build.sh --no-libdave-auto` — disable automatic `godave`/`libdave` setup.
+- `GODAVE_DIR=/path/to/godave ./build.sh` — override the `godave` checkout path.
+- `LIBDAVE_VERSION=v1.x.y ./build.sh --update-libdave` — test a custom `libdave` release.
+
+### 2. Deploy (as root)
 ```bash
+# Using sudo or from a root shell (su -)
 sudo ./VLX_ChatBridge install
 ```
+The installer creates `/opt/VLX_ChatBridge/{bin,lib,etc,var,static}`, atomically deploys the binaries to `/opt/VLX_ChatBridge/bin/` and bundles `libdave.so` into `/opt/VLX_ChatBridge/lib/` (resolved at runtime via `RUNPATH $ORIGIN/../lib`, so `chatbridge.service` never depends on the build user's `$HOME` permissions), initializes the SQLite database and configuration, sets ownership, and enables `chatbridge.service`.
 
 ---
 
@@ -346,7 +353,7 @@ Commands support `"auto_delete": true` to silently execute commands: ChatBridge 
 Configure `announce` to notify Discord when streams go live or end. If Twitch and YouTube go live within `combine_window` seconds, they merge into a single webhook; rich embeds are optional (`embed_enable`).
 
 ### Running as a service (systemd)
-Running `sudo ./VLX_ChatBridge install` automatically installs `/opt/VLX_ChatBridge` (including `static/` overlays and `static/chat/{everyone,subscribers,vips,owner,announcements}` folders) and enables `/etc/systemd/system/chatbridge.service`:
+Running `sudo ./VLX_ChatBridge install` (or `./VLX_ChatBridge install` as `root`) deploys `/opt/VLX_ChatBridge` — including binaries (`bin/`), the bundled `libdave.so` shared library (`lib/`), `static/` overlays, and `static/chat/{everyone,subscribers,vips,owner,announcements}` folders — using atomic file replacement so upgrades are safe even while the service is running, and enables `/etc/systemd/system/chatbridge.service`:
 ```bash
 sudo systemctl status chatbridge.service
 sudo systemctl restart chatbridge.service

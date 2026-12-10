@@ -21,26 +21,14 @@ jobs:
           apt-get update
           apt-get install -y git golang-go clang pkg-config libopus-dev libopusfile-dev cmake build-essential curl unzip tar tree ffmpeg npm nodejs
 
-      - name: Install libdave
-        run: |
-          mkdir -p /root/Projects/
-          cd /root/Projects/
-          git clone https://github.com/disgoorg/godave.git
-          cd godave/scripts
-          export CC=/usr/bin/clang CXX=/usr/bin/clang
-          export SHELL=/bin/bash
-          ./libdave_install.sh v1.1.0
-
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Mark checkout directory as safe
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Run build script
-        run: |
-          export PKG_CONFIG_PATH="$HOME/.local/lib/pkgconfig:$PKG_CONFIG_PATH"
-          ./build.sh
+      - name: Run build script (auto-installs libdave)
+        run: ./build.sh
 
       - name: Run tests
         run: |
