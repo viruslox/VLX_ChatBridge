@@ -167,7 +167,7 @@ func updateSettingIfDefault(settingsPath, key, value, defaultVal string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(settingsPath, out, 0644)
+	return writeFileAtomic(settingsPath, out, 0640)
 }
 
 func retrieveScalarValue(mapping *yaml.Node, keys []string) string {
@@ -219,7 +219,7 @@ func updateSetting(settingsPath, key, value string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(settingsPath, out, 0644)
+	return writeFileAtomic(settingsPath, out, 0640)
 }
 
 func updateNested(mapping *yaml.Node, keys []string, value string) {

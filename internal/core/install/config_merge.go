@@ -11,9 +11,31 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func findConfigDir() string {
+	candidates := []string{}
+	if exePath, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+			exePath = resolved
+		}
+		exeDir := filepath.Dir(exePath)
+		candidates = append(candidates,
+			filepath.Join(exeDir, "config"),
+			filepath.Join(filepath.Dir(exeDir), "config"),
+		)
+	}
+	candidates = append(candidates, "config")
+
+	for _, dir := range candidates {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
+		}
+	}
+	return "config"
+}
+
 func handleConfigurationFiles(etcDir string) {
 	fmt.Println("Processing configuration templates...")
-	configDir := "config"
+	configDir := findConfigDir()
 
 	err := filepath.WalkDir(configDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -24,7 +46,7 @@ func handleConfigurationFiles(etcDir string) {
 			targetPath := filepath.Join(etcDir, targetName)
 
 			if _, err := os.Stat(targetPath); os.IsNotExist(err) {
-				if err := copyFile(path, targetPath, 0644); err != nil {
+				if err := copyFile(path, targetPath, 0640); err != nil {
 					log.Printf("Failed to copy template %s to %s: %v", path, targetPath, err)
 				} else {
 					fmt.Printf("Copied %s to %s\n", d.Name(), targetPath)
@@ -46,6 +68,44 @@ func handleConfigurationFiles(etcDir string) {
 			log.Printf("Error processing config directory: %v", err)
 		}
 	}
+}
+
+// writeFileAtomic writes data to path via a sibling temp file + atomic rename,
+// preserving existing file permissions when the destination already exists.
+func writeFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
+	perm := defaultPerm
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".vlx-cfg-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func extractKeyValKey(line string) (string, bool) {
@@ -121,7 +181,7 @@ func mergeYamlConfig(existingPath, templatePath string) error {
 	}
 	if hasKeyVal {
 		merged := mergeKeyValueContent(string(templateData), string(existingData))
-		return os.WriteFile(existingPath, []byte(merged), 0644)
+		return writeFileAtomic(existingPath, []byte(merged), 0640)
 	}
 
 	var existingNode yaml.Node
@@ -140,6 +200,12 @@ func mergeYamlConfig(existingPath, templatePath string) error {
 	if existingNode.Content[0].Kind != yaml.MappingNode || templateNode.Content[0].Kind != yaml.MappingNode {
 		return nil
 	}
+	if existingNode.HeadComment == "" {
+		existingNode.HeadComment = templateNode.HeadComment
+	}
+	if existingNode.Content[0].HeadComment == "" {
+		existingNode.Content[0].HeadComment = templateNode.Content[0].HeadComment
+	}
 	mergeNodes(existingNode.Content[0], templateNode.Content[0])
 
 	outData, err := yaml.Marshal(&existingNode)
@@ -147,13 +213,14 @@ func mergeYamlConfig(existingPath, templatePath string) error {
 		return err
 	}
 
-	return os.WriteFile(existingPath, outData, 0644)
+	return writeFileAtomic(existingPath, outData, 0640)
 }
 
 // mergeNodes synchronizes dst MappingNode against src (template) MappingNode:
 // - Orders all keys to match the template
 // - Inserts missing keys at their exact template position
 // - Never overwrites existing user scalar/sequence values
+// - Preserves user comments when present, otherwise adopts template comments
 // - Prunes obsolete keys that no longer exist in the template
 func mergeNodes(dst, src *yaml.Node) {
 	if dst.Kind != yaml.MappingNode || src.Kind != yaml.MappingNode {
@@ -177,19 +244,19 @@ func mergeNodes(dst, src *yaml.Node) {
 			dstKeyNode := dst.Content[j]
 			dstVal := dst.Content[j+1]
 
-			if srcKeyNode.HeadComment != "" {
+			if dstKeyNode.HeadComment == "" && srcKeyNode.HeadComment != "" {
 				dstKeyNode.HeadComment = srcKeyNode.HeadComment
 			}
-			if srcKeyNode.LineComment != "" {
+			if dstKeyNode.LineComment == "" && srcKeyNode.LineComment != "" {
 				dstKeyNode.LineComment = srcKeyNode.LineComment
 			}
-			if srcKeyNode.FootComment != "" {
+			if dstKeyNode.FootComment == "" && srcKeyNode.FootComment != "" {
 				dstKeyNode.FootComment = srcKeyNode.FootComment
 			}
 
 			if dstVal.Kind == yaml.MappingNode && srcVal.Kind == yaml.MappingNode {
 				mergeNodes(dstVal, srcVal)
-			} else if srcVal.LineComment != "" && dstVal.LineComment == "" {
+			} else if dstVal.LineComment == "" && srcVal.LineComment != "" {
 				dstVal.LineComment = srcVal.LineComment
 			}
 			newContent = append(newContent, dstKeyNode, dstVal)
