@@ -192,7 +192,7 @@ SQLite (`chatbridge.db` in `$chatbridge_DIR/var/`) via `database/sql` + `github.
 ## Dependency management & native deployment
 
 - Discord: `github.com/disgoorg/disgo` (with `voice.WithDaveSessionCreateFunc(golibdave.NewSession)`).
-- E2EE voice: `github.com/disgoorg/godave/golibdave` (`v0.1.0`) linked via CGO against `libdave` (`v1.1.0`).
+- E2EE voice: `github.com/disgoorg/godave/golibdave` (`v0.3.0`) linked via CGO against `libdave` (`v1.1.0`).
 - Twitch IRC: `github.com/gempir/go-twitch-irc/v4`.
 - Opus: `gopkg.in/hraban/opus.v2`.
 
