@@ -31,11 +31,11 @@ type Module struct {
 	controller module.Controller
 	mux        *http.ServeMux
 
-	regOnce sync.Once    // routes are registered on the shared mux exactly once
-	mu      sync.RWMutex // guards the fields below (rebuilt across Start/Stop)
-	started bool
-	logger  *zap.Logger
-	hub     *websocket.Hub
+	regOnce       sync.Once    // routes are registered on the shared mux exactly once
+	mu            sync.RWMutex // guards the fields below (rebuilt across Start/Stop)
+	started       bool
+	logger        *zap.Logger
+	hub           *websocket.Hub
 	twitchClient  *twitch.Client
 	chatClient    *twitch.ChatClient
 	youtubeClient *youtube.Client
@@ -110,9 +110,6 @@ func (m *Module) Start() error {
 		})
 		m.mux.HandleFunc("/static/emotes_overlay.html", func(w http.ResponseWriter, r *http.Request) {
 			m.serveTemplate(w, r, "emotes_overlay.html")
-		})
-		m.mux.HandleFunc("/static/gps_overlay.html", func(w http.ResponseWriter, r *http.Request) {
-			m.serveTemplate(w, r, "gps_overlay.html")
 		})
 		m.mux.HandleFunc("/static/scenes_overlay.html", func(w http.ResponseWriter, r *http.Request) {
 			m.serveTemplate(w, r, "scenes_overlay.html")
@@ -377,12 +374,10 @@ func (m *Module) serveTemplate(w http.ResponseWriter, r *http.Request, filename 
 		WebsocketPath string
 		AssetPrefix   string
 		Volume        int // Injected volume
-		GPSEventType  string
 	}{
 		WebsocketPath: publicWsPath,
 		AssetPrefix:   publicAssetPrefix,
 		Volume:        vol,
-		GPSEventType:  m.config.Overlay.GPS.EventType,
 	}
 
 	baseDir := m.config.ChatBridgeDIR

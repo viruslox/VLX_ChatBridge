@@ -189,6 +189,9 @@ func installStaticAssets(parentDir, exeDir, destStaticDir string) {
 			log.Printf("Warning: Failed to copy static asset %s: %v", entry.Name(), err)
 		}
 	}
+	for _, obsolete := range []string{"gps_overlay.html", "gps_overlay.js"} {
+		_ = os.Remove(filepath.Join(destStaticDir, obsolete))
+	}
 	fmt.Println("Installed static overlay templates to", destStaticDir)
 }
 

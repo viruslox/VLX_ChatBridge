@@ -68,7 +68,7 @@ To completely kill or start the broadcast out of VisionBridge (terminates/starts
 ```
 
 ### Toggling Overlays
-You can enable or disable a specific Z-layer overlay (where `layer2` corresponds to `z2` in VisionBridge's configuration). Optionally set a new path/URL.
+You can enable or disable a specific Z-layer overlay (where `layer2` corresponds to `z2` in VisionBridge's configuration). Optionally set a new path/URL — for example, a **VLX PathFlow** Telemetry HUD (`/overlay/hud`) or Live Map (`/overlay/map`) overlay on port `8010`:
 
 ```json
 {
@@ -77,7 +77,7 @@ You can enable or disable a specific Z-layer overlay (where `layer2` corresponds
   "target": "overlay@layer2",
   "payload": {
     "enabled": true,
-    "text": "http://127.0.0.1:8000/gps_overlay.html"
+    "text": "http://127.0.0.1:8010/<path_prefix>/overlay/hud?device=backpack-01&speed=1&alt=1&pos=1"
   }
 }
 ```
@@ -135,7 +135,52 @@ Use `"transport": "webhook"`.
 
 ---
 
-## 4. Media Commands (Audio / Video)
+## 4. Controlling PathFlow (Webhook Transport)
+
+ChatBridge can also control **VLX PathFlow** via authenticated HTTP webhooks to its local Control API (`127.0.0.1:8780`, HTTP Basic Auth). This lets you bind chat/Discord/GUI commands to emergency stealth or modular overlay toggles — and even combine them with VisionBridge IPC calls inside a single `multi_action` file.
+
+### Emergency Global Stealth Blackout
+```json
+{
+  "description": "Enable global GPS stealth blackout across all PathFlow overlays",
+  "auto_delete": true,
+  "actions": [
+    {
+      "transport": "webhook",
+      "method": "POST",
+      "url": "http://127.0.0.1:8780/api/stealth/global",
+      "headers": {
+        "Authorization": "Basic <base64(user:pass)>"
+      },
+      "payload": {
+        "enabled": true
+      }
+    }
+  ]
+}
+```
+
+### Toggling PathFlow HUD / Map Overlay Modules
+```json
+{
+  "transport": "webhook",
+  "method": "POST",
+  "url": "http://127.0.0.1:8780/api/modules",
+  "headers": {
+    "Authorization": "Basic <base64(user:pass)>"
+  },
+  "payload": {
+    "hud_overlay_enabled": true,
+    "map_overlay_enabled": false
+  }
+}
+```
+
+*(For the full PathFlow Control API reference, see `VLX_PathFlow/API.md`.)*
+
+---
+
+## 5. Media Commands (Audio / Video)
 
 If you just want an alert (sound or video) to play on stream and in Discord when someone types a command, you don't need `multi_action`. Just place the media file (`.mp3`, `.wav`, `.mp4`, `.webm`) in `static/chat/`. 
 
@@ -143,14 +188,14 @@ To configure permissions, place the file in `static/chat/owner/` (or prefix it: 
 
 ---
 
-## 5. Control API REST Surface (`127.0.0.1:8760`)
+## 6. Control API REST Surface (`127.0.0.1:8760`)
 
 The always-on Control API (used by `VLX_ChatBridge_frontend`) exposes the following authenticated endpoints:
 
 | Method & Path | Purpose |
 | :--- | :--- |
 | `GET /health` | Unauthenticated health check (`{"status":"ok"}`). |
-| `GET /api/status` | Returns top-level module states, all 24 feature flags, and current audio volumes (`overlay.alerts.volume`, `overlay.chat.volume`, `overlay.scenes.volume`, `streaming.volume`). |
+| `GET /api/status` | Returns top-level module states, all 23 feature flags, and current audio volumes (`overlay.alerts.volume`, `overlay.chat.volume`, `overlay.scenes.volume`, `streaming.volume`). |
 | `POST /api/module` | Enable/disable a top-level module live and persist to `chatbridge.settings` (`{"name":"ChatFlow","enabled":true}`). |
 | `POST /api/feature` | Toggle a submodule/feature flag live in memory and persist to `chatbridge.settings` (`{"key":"overlay.alerts.discord","enabled":true}`). |
 | `POST /api/volume` | Adjust an overlay or SRT mixer volume (`0..100`) live in memory and persist to `chatbridge.settings` (`{"key":"streaming.volume","value":80}`). |
@@ -159,3 +204,7 @@ The always-on Control API (used by `VLX_ChatBridge_frontend`) exposes the follow
 | `POST /api/commands/run` | Execute a command by name (`{"name":"!cam1"}`), dispatching IPC, webhooks, or audio/video alerts. |
 | `POST /api/commands/reload` | Hot-reload `static/chat/` into active Twitch and YouTube clients without restarting `ChatFlow`. |
 | `POST /api/shutdown` | Trigger graceful service shutdown (relaunched by systemd). |
+
+---
+
+<sub>VLX ChatBridge is part of the **VLX Stream Flow** ecosystem · [FrameFlow](https://github.com/viruslox/VLX_FrameFlow) · [PathFlow](https://github.com/viruslox/VLX_PathFlow) · [VisionBridge](https://github.com/viruslox/VLX_VisionBridge) · [ChatBridge](https://github.com/viruslox/VLX_ChatBridge)</sub>

@@ -33,19 +33,19 @@ func (b YesNoBool) MarshalYAML() (interface{}, error) {
 }
 
 type Config struct {
-	ChatBridgeDIR string                  `yaml:"chatbridge_DIR"`
-	Modules      ModulesConfig           `yaml:"modules"`
-	Server       ServerConfig            `yaml:"server"`
-	Database     DatabaseConfig          `yaml:"database"`
-	Twitch       TwitchConfig            `yaml:"twitch"`
-	YouTube      YouTubeConfig           `yaml:"youtube"`
-	Overlay      OverlayConfig           `yaml:"overlay"`
-	Discord     DiscordConfig     `yaml:"discord"`
-	Streaming   StreamingConfig   `yaml:"streaming"`
-	AudioSource AudioSourceConfig `yaml:"audio_source"`
-	Connector   ConnectorConfig   `yaml:"connector"`
-	Announce    AnnounceConfig    `yaml:"announce"`
-	ControlAPI  ControlAPIConfig  `yaml:"control_api"`
+	ChatBridgeDIR string            `yaml:"chatbridge_DIR"`
+	Modules       ModulesConfig     `yaml:"modules"`
+	Server        ServerConfig      `yaml:"server"`
+	Database      DatabaseConfig    `yaml:"database"`
+	Twitch        TwitchConfig      `yaml:"twitch"`
+	YouTube       YouTubeConfig     `yaml:"youtube"`
+	Overlay       OverlayConfig     `yaml:"overlay"`
+	Discord       DiscordConfig     `yaml:"discord"`
+	Streaming     StreamingConfig   `yaml:"streaming"`
+	AudioSource   AudioSourceConfig `yaml:"audio_source"`
+	Connector     ConnectorConfig   `yaml:"connector"`
+	Announce      AnnounceConfig    `yaml:"announce"`
+	ControlAPI    ControlAPIConfig  `yaml:"control_api"`
 }
 
 type ModulesConfig struct {
@@ -92,17 +92,11 @@ type YouTubeConfig struct {
 }
 
 type OverlayConfig struct {
-	Enable YesNoBool                `yaml:"enable"`
-	GPS    OverlayGPSConfig         `yaml:"gps"`
+	Enable YesNoBool           `yaml:"enable"`
 	Emotes OverlayEmotesConfig `yaml:"emotes"`
 	Alerts OverlayTargetConfig `yaml:"alerts"`
 	Chat   OverlayTargetConfig `yaml:"chat"`
 	Scenes OverlayScenesConfig `yaml:"scenes"`
-}
-
-type OverlayGPSConfig struct {
-	HTML      YesNoBool `yaml:"html"`
-	EventType string    `yaml:"event_type"`
 }
 
 type OverlayScenesConfig struct {
@@ -121,16 +115,16 @@ type OverlayTargetConfig struct {
 	HTML      YesNoBool `yaml:"html"`
 	Discord   YesNoBool `yaml:"discord"`
 	Streaming YesNoBool `yaml:"streaming"`
-	Volume    int  `yaml:"volume"`
+	Volume    int       `yaml:"volume"`
 }
 
 type DiscordConfig struct {
-	Token         string   `yaml:"token"`
-	Prefix        string   `yaml:"prefix"`
-	Admins        []string `yaml:"admins"`
-	GuildID       string   `yaml:"guild_id"`
-	Streaming     YesNoBool     `yaml:"streaming"`
-	ExcludedUsers []string `yaml:"excluded_users"`
+	Token         string    `yaml:"token"`
+	Prefix        string    `yaml:"prefix"`
+	Admins        []string  `yaml:"admins"`
+	GuildID       string    `yaml:"guild_id"`
+	Streaming     YesNoBool `yaml:"streaming"`
+	ExcludedUsers []string  `yaml:"excluded_users"`
 }
 
 type StreamingConfig struct {
@@ -141,10 +135,10 @@ type StreamingConfig struct {
 }
 
 type AudioSourceConfig struct {
-	Enable    YesNoBool   `yaml:"enable"`
-	Discord   YesNoBool   `yaml:"discord"`
-	Streaming YesNoBool   `yaml:"streaming"`
-	URL       string `yaml:"url"`
+	Enable    YesNoBool `yaml:"enable"`
+	Discord   YesNoBool `yaml:"discord"`
+	Streaming YesNoBool `yaml:"streaming"`
+	URL       string    `yaml:"url"`
 }
 
 type ConnectorConfig struct {

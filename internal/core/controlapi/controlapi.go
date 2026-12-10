@@ -57,7 +57,6 @@ var featureToggles = []toggle{
 	{"overlay.scenes.html", "Scenes \u2192 HTML", []string{"overlay", "scenes", "html"}},
 	{"overlay.scenes.discord", "Scenes \u2192 Discord", []string{"overlay", "scenes", "discord"}},
 	{"overlay.scenes.streaming", "Scenes \u2192 Streaming", []string{"overlay", "scenes", "streaming"}},
-	{"overlay.gps.html", "GPS \u2192 HTML", []string{"overlay", "gps", "html"}},
 	{"audio_source.enable", "Audio Source (enable)", []string{"audio_source", "enable"}},
 	{"audio_source.discord", "Audio Source \u2192 Discord", []string{"audio_source", "discord"}},
 	{"audio_source.streaming", "Audio Source \u2192 Streaming", []string{"audio_source", "streaming"}},
@@ -401,8 +400,6 @@ func applyFeatureToLiveConfig(cfg *config.Config, key string, val bool) string {
 		cfg.Overlay.Scenes.Discord = b
 	case "overlay.scenes.streaming":
 		cfg.Overlay.Scenes.Streaming = b
-	case "overlay.gps.html":
-		cfg.Overlay.GPS.HTML = b
 	case "audio_source.enable":
 		cfg.AudioSource.Enable = b
 		return "AudioSource"

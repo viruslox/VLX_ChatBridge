@@ -40,8 +40,6 @@ overlay:
     discord: no
     streaming: no
     volume: 90
-  gps:
-    html: yes
 audio_source:
   enable: no
   discord: no
@@ -130,6 +128,38 @@ func TestLiveFeatureToggleAndVolume(t *testing.T) {
 	}
 	if cfg.Overlay.Alerts.Volume != 55 {
 		t.Fatalf("expected liveCfg.Overlay.Alerts.Volume=55, got %d", cfg.Overlay.Alerts.Volume)
+	}
+
+	// 3. Removed legacy overlay.gps.html toggle must be rejected and absent from /api/status
+	gpsBody := bytes.NewBufferString(`{"key":"overlay.gps.html","enabled":true}`)
+	gpsReq := httptest.NewRequest(http.MethodPost, "/api/feature", gpsBody)
+	gpsRR := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(gpsRR, gpsReq)
+	if gpsRR.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 Not Found for removed overlay.gps.html toggle, got %d", gpsRR.Code)
+	}
+
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	statusRR := httptest.NewRecorder()
+	srv.httpSrv.Handler.ServeHTTP(statusRR, statusReq)
+	if statusRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from /api/status, got %d", statusRR.Code)
+	}
+	var statusResp struct {
+		Features []struct {
+			Key string `json:"key"`
+		} `json:"features"`
+	}
+	if err := json.Unmarshal(statusRR.Body.Bytes(), &statusResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(statusResp.Features) != 23 {
+		t.Fatalf("expected 23 feature flags in /api/status, got %d", len(statusResp.Features))
+	}
+	for _, f := range statusResp.Features {
+		if f.Key == "overlay.gps.html" {
+			t.Fatalf("unexpected legacy overlay.gps.html feature in /api/status")
+		}
 	}
 }
 

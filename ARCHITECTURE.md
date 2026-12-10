@@ -1,38 +1,42 @@
 # Architecture — VLX ChatBridge
 
 > **Part of the VLX Stream Flow ecosystem — Control & Engagement tier.**
-> This document details ChatBridge's internal design and its contracts with the sibling services **VLX FrameFlow** and **VLX VisionBridge**.
+> This document details ChatBridge's internal design and its contracts with the sibling services **VLX FrameFlow**, **VLX PathFlow**, and **VLX VisionBridge**.
 
-VLX ChatBridge is a unified, self-hosted Go application that bridges streaming-platform events (Twitch, YouTube) with Discord audio and video/audio overlays, orchestrated by a central core around **six hot-swappable modules**. Within the ecosystem it is the control plane: the router that turns chat commands and platform events into IPC and HTTP-relay actions, and the sink for FrameFlow telemetry.
+VLX ChatBridge is a unified, self-hosted Go application that bridges streaming-platform events (Twitch, YouTube) with Discord audio and video/audio overlays, orchestrated by a central core around **six hot-swappable modules**. Within the ecosystem it is the control plane: the router that turns chat commands and platform events into IPC actions for VisionBridge and HTTP calls to FrameFlow and PathFlow.
 
 ---
 
 ## The VLX Stream Flow ecosystem
 
-VLX Stream Flow is a self-hosted, end-to-end broadcasting stack composed of three cooperating services:
+VLX Stream Flow is a self-hosted, end-to-end broadcasting stack composed of four cooperating services:
 
 | Project | Tier | Responsibility | |
 | :--- | :--- | :--- | :--- |
-| **VLX FrameFlow** | Edge & Transport | Bonded uplink (MLVPN + MPTCP), RK3588 SBC multi-camera SRT encode, GPS telemetry, VPS relay | |
-| **VLX VisionBridge** | Composition | Headless Chromium-DOM scene compositor + GStreamer capture → MediaMTX restream | |
-| **VLX ChatBridge** | Control & Engagement | Twitch/YouTube events, Discord audio gateway, overlays, and the ecosystem command router | **← this repository** |
+| **[VLX FrameFlow](https://github.com/viruslox/VLX_FrameFlow)** | Edge & Transport | Bonded uplink (MLVPN + MPTCP), RK3588 SBC multi-camera SRT encode, local `gpsd` + OsmAnd telemetry sender, VPS relay | |
+| **[VLX PathFlow](https://github.com/viruslox/VLX_PathFlow)** | Geospatial & Telemetry | OsmAnd/Traccar HTTP ingest, fleet & external trackers, teams, server-side exclusion zones, private ops map, modular HUD & map overlays | |
+| **[VLX VisionBridge](https://github.com/viruslox/VLX_VisionBridge)** | Composition | Headless Chromium-DOM scene compositor + GStreamer capture → MediaMTX restream | |
+| **VLX ChatBridge** | Control & Engagement | Twitch/YouTube events, Discord audio gateway, chat/alert overlays, and the ecosystem command router | **← this repository** |
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'fontFamily':'ui-monospace, monospace'}}}%%
 flowchart LR
     classDef ff  fill:#1f6f5c,stroke:#0b3b30,color:#fff;
+    classDef pf  fill:#c2410c,stroke:#7c2d12,color:#fff;
     classDef vb  fill:#3b5bdb,stroke:#1e3a8a,color:#fff;
     classDef cb  fill:#7048e8,stroke:#3b2a86,color:#fff;
     classDef mtx fill:#b08900,stroke:#6b5300,color:#fff;
     classDef ext fill:#495057,stroke:#212529,color:#fff;
 
-    subgraph EDGE["FIELD UNIT · SBC"]
-        FFC["FrameFlow Client<br/>cameraman · FFmpeg · GPS"]:::ff
+    subgraph EDGE["FIELD UNITS & TRACKERS"]
+        FFC["FrameFlow Client (Fleet)<br/>cameraman · FFmpeg · gpsd"]:::ff
+        EXT["External Trackers (Send-Only)<br/>Android / iOS · OsmAnd / Traccar"]:::ext
     end
-    subgraph VPS["REFERENCE VPS · relay + control + composite"]
-        FFS["FrameFlow Server<br/>relay · firewall"]:::ff
+    subgraph VPS["REFERENCE VPS · relay + geo + control + composite"]
+        FFS["FrameFlow Server<br/>relay · firewall · peers.yaml"]:::ff
         RMTX(("MediaMTX ingest<br/>zero-drop fallback")):::mtx
-        CB["ChatBridge<br/>events · audio · overlays · router"]:::cb
+        PF["PathFlow<br/>OsmAnd ingest · privacy zones<br/>teams · HUD & map overlays"]:::pf
+        CB["ChatBridge<br/>events · audio · chat overlays · router"]:::cb
         VB["VisionBridge<br/>Chromium DOM · GStreamer"]:::vb
         VMTX(("MediaMTX egress<br/>RTMPS / TLS")):::mtx
     end
@@ -42,9 +46,13 @@ flowchart LR
     end
 
     FFC  -- "SRT · bonded (MLVPN)" --> RMTX
-    FFC  -- "POST /api/gps (MLVPN)" --> CB
+    FFC  -- "OsmAnd HTTP (MLVPN :8010)" --> PF
+    EXT  -- "OsmAnd HTTP (HTTPS + token)" --> PF
     FFC  -. "MLVPN tunnel 10.1.10.x" .- FFS
+    FFS  -. "peers.yaml (fleet sync)" .- PF
     CB   -- "HTTP relay /api/v1/relay/*" --> FFS
+    CB   -- "HTTP Control API :8780" --> PF
+    PF   -- "HUD & Map overlays → Z-layer" --> VB
     RMTX -- "WebRTC/WHEP → Z-layer" --> VB
     CB   -- "IPC /tmp/vlx_control.sock" --> VB
     VB   -- "RTMP 127.0.0.1:1999/streamout" --> VMTX
@@ -55,13 +63,13 @@ flowchart LR
 
 ### Reference topology
 
-The reference deployment is a **single VPS** that co-hosts the FrameFlow Server, ChatBridge, and VisionBridge (each with its MediaMTX role), reachable from the SBC over the MLVPN tunnel (`10.1.10.x`). Components may be split across hosts; the contracts below are host-agnostic.
+The reference deployment is a **single VPS** that co-hosts the FrameFlow Server, PathFlow, ChatBridge, and VisionBridge (each with its MediaMTX role), reachable from the SBC over the MLVPN tunnel (`10.1.<10+slot>.x`). Components may be split across hosts; the contracts below are host-agnostic.
 
 ---
 
 ## VLX Stream Flow contracts
 
-> These four contracts are **normative for the whole ecosystem** and are reproduced verbatim in each project's `ARCHITECTURE.md`. Change them in lockstep across all three repositories.
+> These five contracts are **normative for the whole ecosystem** and are reproduced verbatim in each project's `ARCHITECTURE.md`. Change them in lockstep across all four repositories.
 
 ### Canonical port & endpoint map
 
@@ -71,8 +79,11 @@ The reference deployment is a **single VPS** that co-hosts the FrameFlow Server,
 | FrameFlow | Server relay | `127.0.0.1:9090` | `/api/v1/relay/*`, `/api/v1/peer/:id/*` |
 | FrameFlow | Frontend (Svelte) | `8080` | Control panel + telemetry WS `/ws` |
 | FrameFlow | MediaMTX ingest | SRT `8890` · RTMP `1935` · RTMPS `1936` · WebRTC `8889` · API `127.0.0.1:9997` | `cameraman` / `wificam` paths |
-| FrameFlow | gpsd | `1198` | local GPS daemon |
-| ChatBridge | Server (overlays + GPS ingest) | `8000` | overlays, `POST /api/gps` |
+| FrameFlow | gpsd | `1198` | local SBC GPS daemon |
+| PathFlow | Ingest & Overlay Server | `8010` | OsmAnd/Traccar HTTP ingest, WS `/ws`, `/overlay/hud`, `/overlay/map` |
+| PathFlow | Control API | `127.0.0.1:8780` | management REST (Basic Auth) |
+| PathFlow | Frontend (Svelte) | `8092` | Private ops map & admin GUI → Control API |
+| ChatBridge | Server (chat/alert overlays) | `8000` | alerts, chat, emotes, scenes overlays |
 | ChatBridge | Control API | `127.0.0.1:8760` | management REST |
 | ChatBridge | Frontend (Svelte) | `8090` | GUI → control API |
 | ChatBridge | Connector | `/tmp/vlx_control.sock` | IPC **writer** → VisionBridge |
@@ -82,7 +93,7 @@ The reference deployment is a **single VPS** that co-hosts the FrameFlow Server,
 | VisionBridge | Connector | `/tmp/vlx_control.sock` | IPC **listener** ← ChatBridge |
 | VisionBridge | MediaMTX egress | RTMP `1999` · RTMPS `1937` · SRT `8891` | `streamout` restream |
 
-> ⚠️ **Co-location deconfliction:** on the single-VPS reference topology the FrameFlow ingest MediaMTX (`1936` / `8890`) and the VisionBridge egress MediaMTX (`1937` / `8891`) use distinct default RTMPS and SRT ports so both instances can run side-by-side on the same host without conflict.
+> ⚠️ **Co-location deconfliction:** on the single-VPS reference topology the FrameFlow ingest MediaMTX (`1936` / `8890`) and the VisionBridge egress MediaMTX (`1937` / `8891`) use distinct default RTMPS and SRT ports, and all four services use non-overlapping HTTP/API/GUI ports (`8000`/`8010`, `8760`/`8770`/`8780`, `8080`/`8090`/`8091`/`8092`).
 
 ### 1. Connector (IPC) contract — ChatBridge → VisionBridge
 
@@ -106,25 +117,33 @@ Envelope:
 
 ChatBridge reaches the SBC through the FrameFlow **Server relay**, never the SBC API directly:
 
-```
+```text
 POST http://127.0.0.1:9090/api/v1/relay/<path>      →  MLVPN  →  SBC /api/<path>
+POST http://127.0.0.1:9090/api/v1/peer/<id>/<path>  →  MLVPN  →  peer SBC /api/<path>
 ```
 
 Valid `<path>` verbs (Client API): `frameflow/client/{start,stop,status,reset}`, `frameflow/ap/{start,stop,status}`, `frameflow/bonding/{start,stop,status}`, `cameraman/{start,stop,status,list-dev}`, `mediamtx/{start,stop,status}`, `gps/{start,stop,status}`. Example: `POST /api/v1/relay/cameraman/start` with `{"device":"V1A1"}` (1-based video/audio index; `V0A1` is audio-only with placeholder video).
 
-### 3. GPS telemetry contract — FrameFlow → ChatBridge
+### 3. GPS telemetry contract — FrameFlow & External Trackers → PathFlow
 
-The SBC GPS sender POSTs, at ~1 msg / 5 s, to `gps_target_url` (the ChatBridge `POST /api/gps` receiver, typically `http://10.1.10.1:8000/api/gps` over MLVPN). Body:
+The SBC GPS sender reads local `gpsd` (`TPV` reports on port `1198`) and pushes standard **OsmAnd / Traccar HTTP** telemetry (default every `GPS_INTERVAL_SEC=5` s) to `gps_target_url` (typically `http://10.1.10.1:8010/api/v1/ingest/osmand` over MLVPN):
 
-```json
-{ "lat": 0.0, "lon": 0.0, "alt": 0.0, "pos_error": 0.0, "speed": 0.0 }
+```text
+POST http://10.1.10.1:8010/api/v1/ingest/osmand?id=backpack-01&lat=45.464200&lon=9.190000&altitude=120.50&speed=12.300&speed_unit=ms&bearing=84.20&accuracy=5.20&timestamp=2026-12-10T12:00:00Z
 ```
 
-ChatBridge re-wraps this as `{"type": "<overlay.gps.event_type|gps>", "data": {…}}` and broadcasts it over WebSocket to `gps_overlay.html` at 60 fps. The endpoint is unauthenticated by design; Layer-3 MLVPN isolation secures it.
+- `id` is `GPS_DEVICE_ID` (matching the fleet peer slug in `peers.yaml`; defaults to the SBC hostname).
+- Optional `GPS_TOKEN` is sent via `X-PathFlow-Token`; on trusted MLVPN CIDRs (`10.1.0.0/16`), PathFlow authenticates registered FrameFlow fleet units directly.
+- PathFlow enforces per-device server-side exclusion zones before storing history or broadcasting to overlays.
 
 ### 4. Media-path contract — FrameFlow → VisionBridge
 
 SBC cameras → FrameFlow Client FFmpeg **SRT (bonded, MLVPN)** → FrameFlow Server **MediaMTX** (`cameraman`/`wificam`, SRT `8890`, zero-drop `/offline` fallback) → VisionBridge consumes the feed as a **Chromium Z-layer** (a WebRTC/WHEP or iframe URL pointing at the ingest MediaMTX) → VisionBridge composites and restreams onward. *(ChatBridge is not on the video path; it controls it.)*
+
+### 5. Geospatial overlay & control contract — PathFlow ↔ VisionBridge / ChatBridge
+
+- **PathFlow → VisionBridge:** VisionBridge loads PathFlow's independently toggleable Telemetry HUD (`/overlay/hud`) and Live Map (`/overlay/map`) as Chromium Z-layers on `127.0.0.1:8010` under the secret `path_prefix`.
+- **ChatBridge → PathFlow:** ChatBridge can trigger stealth mode or toggle PathFlow overlay modules via authenticated HTTP webhooks to `http://127.0.0.1:8780/api/…`.
 
 ---
 
@@ -138,11 +157,11 @@ A central `ModuleManager` (`internal/core/module`) exposes a `module.Controller`
    - First-Chatter tracker (floats a user's first message of the session).
    - YouTube polling (Super Chats, Stickers, Memberships).
    - Shared `PresenceTracker` across Twitch/YouTube for watch-checks.
-   - Overlay management (Alerts, Chat Media, Emote Wall, GPS, Scenes) with per-target audio routing and volume.
+   - Overlay management (Alerts, Chat Media, Emote Wall, Scenes) with per-target audio routing and volume.
    - WebSocket Hub (`*websocket.Hub`) for OBS Browser Sources (strict path validation, Go 1.24+ `ServeMux`).
    - Built-in commands `!followage` and `!lottery`.
 2. **AudioBridge** — Discord integration (`disgo`), E2EE via `godave`/`libdave`, Opus ingest (`hraban/opus.v2`), PCM egress (`DiscordPCMSender`), slash commands `/commands` and `/run`.
-3. **Server** — HTTP routing (`http.ServeMux`), static overlays, template injection (`window.VLX_CONFIG`, `{{.WebsocketPath}}`, `{{.AssetPrefix}}`), `path_prefix` handling with proxy-header detection, and the **`POST /api/gps`** telemetry receiver.
+3. **Server** — HTTP routing (`http.ServeMux`), static HTML overlays, template injection (`window.VLX_CONFIG`, `{{.WebsocketPath}}`, `{{.AssetPrefix}}`), `path_prefix` handling with proxy-header detection, and Twitch EventSub webhooks.
 4. **Streaming** — `SRTManager` pipes mixed PCM via `stdin` to a supervised `ffmpeg` process (with automatic restart on unexpected exit and `fifo` muxer for infinite reconnects).
 5. **AudioSource** — external feeds decoded to PCM (s16le, 48 kHz, stereo) into `audio.PCMChannel`.
 6. **Connector** — Unix domain socket **writer**; drains `events.ControlBroadcastChan`, maps to the [Connector contract](#1-connector-ipc-contract--chatbridge--visionbridge) envelope, and writes newline-delimited JSON. Enabled by `connector.ipc_control_out`.
@@ -151,17 +170,13 @@ A central `ModuleManager` (`internal/core/module`) exposes a `module.Controller`
 
 `ControlAPI` is always-on and independent of the hot-swappable modules: Basic-Auth REST (`/api/status`, `/api/module`, `/api/feature`, `/api/volume`, `/api/alert`, `/api/commands`, `/api/commands/run`, `/api/commands/reload`, `/api/shutdown`) on `bind_address:port` (default `127.0.0.1:8760`). Module and feature toggles as well as audio volumes are persisted to the YAML settings file (node-tree edits preserve comments and `${ENV}` refs) and applied live to the shared in-memory configuration without requiring a process restart. The optional `VLX_ChatBridge_frontend` binary reverse-proxies a Svelte 5 SPA to this API.
 
-## Telemetry pipeline
-
-Replaces the legacy PHP/Apache polling model. **Sender:** FrameFlow POSTs JSON to `POST /api/gps` over MLVPN. **Security:** no app-level auth — Layer-3 MLVPN isolation secures it. **Receiver:** `internal/modules/server/module.go` parses the payload in RAM and pushes a `{type, data}` event to the WebSocket hub. **Display:** `static/gps_overlay.js` renders in real time at 60 fps.
-
 ## Command routing (IPC & webhooks)
 
 `ChatFlow` parses files in `static/chat/` into a command map (built synchronously, swapped atomically, guarded by `sync.RWMutex` for safe hot-reload):
 
 - `.json` files define single or multi-step arrays of `actions`.
 - `transport: ipc` → routed to the Connector via Unix socket.
-- `transport: webhook` → asynchronous HTTP POST to the FrameFlow relay or MediaMTX.
+- `transport: webhook` → asynchronous HTTP request to the FrameFlow relay (`:9090`), PathFlow Control API (`:8780`), or MediaMTX.
 - `auto_delete: true` → a Helix API delete using the DB-refreshed broadcaster token (`GetTwitchCredentials`), falling back to the static config token only if the DB lookup fails.
 
 Commands are routed asynchronously via `events.ControlBroadcastChan` so the chat loop never blocks; the `Connector` intercepts these broadcasts for downstream IPC.
@@ -189,4 +204,4 @@ SQLite (`chatbridge.db` in `$chatbridge_DIR/var/`) via `database/sql` + `github.
 
 ---
 
-<sub>VLX ChatBridge is part of the **VLX Stream Flow** ecosystem · [FrameFlow](https://github.com/viruslox/VLX_FrameFlow) · [VisionBridge](https://github.com/viruslox/VLX_VisionBridge) · [ChatBridge](https://github.com/viruslox/VLX_ChatBridge)</sub>
+<sub>VLX ChatBridge is part of the **VLX Stream Flow** ecosystem · [FrameFlow](https://github.com/viruslox/VLX_FrameFlow) · [PathFlow](https://github.com/viruslox/VLX_PathFlow) · [VisionBridge](https://github.com/viruslox/VLX_VisionBridge) · [ChatBridge](https://github.com/viruslox/VLX_ChatBridge)</sub>

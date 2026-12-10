@@ -12,11 +12,11 @@ database:
 # Module dependencies:
 # - discord      -> requires audiobridge_enabled: yes
 # - twitch/youtube/overlay/announce -> requires chatflow_enabled: yes
-# - static overlays & POST /api/gps -> requires server_enabled: yes
+# - static HTML overlays & webhooks -> requires server_enabled: yes
 modules:
   chatflow_enabled: no                            # Twitch EventSub/IRC, YouTube live polling, overlays hub, command router, go-live announcer.
   audiobridge_enabled: no                         # Discord bot + E2EE voice channel audio capture/playback (libdave).
-  server_enabled: no                              # Public/local HTTP & WebSocket server for HTML overlays and FrameFlow GPS telemetry ingestion.
+  server_enabled: no                              # Public/local HTTP & WebSocket server for HTML overlays and Twitch EventSub webhooks.
   streaming_enabled: no                           # Supervised FFmpeg SRT audio egress of the internal DSP mixer.
   audio_source_enabled: no                        # External audio stream ingestion (e.g. online radio / SRT feed) into the DSP mixer.
   connector_enabled: no                           # Unix domain socket IPC writer to VLX_VisionBridge.
@@ -32,7 +32,7 @@ server:
     - "https://net.example.com"
     - "http://localhost:8000"
     - "http://127.0.0.1:8000"
-  # TCP port for serving HTML overlays (/static/*_overlay.html) AND receiving FrameFlow GPS telemetry (POST http://10.1.10.1:<port>/api/gps).
+  # TCP port for serving HTML overlays (/static/*_overlay.html) and Twitch EventSub webhooks.
   port: "8000"
 
 # Twitch EventSub & IRC Chat Configuration
@@ -61,9 +61,6 @@ youtube:                                          # Leave api_key empty to disab
 # - streaming: routes decoded PCM audio into the SRT output stream via the "streaming" module.
 overlay:
   enable: yes                                     # Master switch for all overlays and alert audio routing.
-  gps:                                            # gps_overlay.html (real-time 60fps telemetry HUD)
-    html: yes                                     # Enable WebSocket broadcast of GPS telemetry to gps_overlay.html.
-    event_type: "gps"                             # JSON event "type" field emitted over WebSocket for GPS updates.
   emotes:                                         # emotes_overlay.html (physics emote wall & first-chatter float)
     html: yes                                     # Enable WebSocket broadcast of chat emotes.
   alerts:                                         # alerts_overlay.html (Twitch follows/subs/raids, YouTube Super Chats/Stickers)

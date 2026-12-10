@@ -54,14 +54,6 @@
       streamingKey: null,
       volumeKey: null,
     },
-    {
-      label: "GPS Telemetry",
-      enableKey: null,
-      htmlKey: "overlay.gps.html",
-      discordKey: null,
-      streamingKey: null,
-      volumeKey: null,
-    },
   ];
 
   const audioAndStreamingKeys = [

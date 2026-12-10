@@ -30,6 +30,9 @@ obsolete_section:
   foo: "bar"
 overlay:
   enable: no
+  gps:
+    html: yes
+    event_type: "gps"
   alerts:
     volume: 40
 `
@@ -72,9 +75,9 @@ overlay:
 		t.Errorf("expected alerts.html to be inserted before alerts.volume:\n%s", out)
 	}
 
-	// 3. Obsolete keys (test_port, obsolete_section) must be pruned
-	if strings.Contains(out, "test_port") || strings.Contains(out, "obsolete_section") {
-		t.Errorf("expected obsolete keys test_port and obsolete_section to be removed, got:\n%s", out)
+	// 3. Obsolete keys (test_port, obsolete_section, legacy overlay.gps) must be pruned
+	if strings.Contains(out, "test_port") || strings.Contains(out, "obsolete_section") || strings.Contains(out, "gps:") || strings.Contains(out, "event_type") {
+		t.Errorf("expected obsolete keys test_port, obsolete_section, and overlay.gps to be removed, got:\n%s", out)
 	}
 }
 
@@ -116,5 +119,39 @@ CB_GUI_PASS=mypass
 	}
 	if strings.Contains(out, "OLD_UNUSED_KEY") {
 		t.Errorf("expected OLD_UNUSED_KEY to be removed:\n%s", out)
+	}
+}
+
+func TestInstallStaticAssetsRemovesLegacyGPSOverlays(t *testing.T) {
+	tmp := t.TempDir()
+	srcRoot := filepath.Join(tmp, "src")
+	srcStatic := filepath.Join(srcRoot, "static")
+	destStatic := filepath.Join(tmp, "opt", "static")
+	if err := os.MkdirAll(srcStatic, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(destStatic, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed source with current overlay and dest with obsolete GPS overlays
+	if err := os.WriteFile(filepath.Join(srcStatic, "alerts_overlay.html"), []byte("<html>alerts</html>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []string{"gps_overlay.html", "gps_overlay.js"} {
+		if err := os.WriteFile(filepath.Join(destStatic, old), []byte("legacy"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	installStaticAssets(srcRoot, srcRoot, destStatic)
+
+	if _, err := os.Stat(filepath.Join(destStatic, "alerts_overlay.html")); err != nil {
+		t.Fatalf("expected alerts_overlay.html to be installed: %v", err)
+	}
+	for _, old := range []string{"gps_overlay.html", "gps_overlay.js"} {
+		if _, err := os.Stat(filepath.Join(destStatic, old)); !os.IsNotExist(err) {
+			t.Errorf("expected legacy %s to be removed on upgrade", old)
+		}
 	}
 }
