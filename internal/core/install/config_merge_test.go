@@ -192,4 +192,19 @@ func TestGenerateSystemdUnitsHardening(t *testing.T) {
 	if strings.Contains(frontend, "ReadWritePaths=") {
 		t.Errorf("chatbridge frontend unit should be read-only:\n%s", frontend)
 	}
+
+	// Verify SyncSystemdUnitFile lifecycle: created -> unchanged -> updated
+	unitPath := filepath.Join(t.TempDir(), "chatbridge.service")
+	st, ch, err := SyncSystemdUnitFile(unitPath, backend)
+	if err != nil || st != "created" || !ch {
+		t.Fatalf("expected created/true, got %q/%v err=%v", st, ch, err)
+	}
+	st, ch, err = SyncSystemdUnitFile(unitPath, backend)
+	if err != nil || st != "unchanged" || ch {
+		t.Fatalf("expected unchanged/false, got %q/%v err=%v", st, ch, err)
+	}
+	st, ch, err = SyncSystemdUnitFile(unitPath, backend+"\n# updated\n")
+	if err != nil || st != "updated" || !ch {
+		t.Fatalf("expected updated/true, got %q/%v err=%v", st, ch, err)
+	}
 }
