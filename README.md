@@ -156,14 +156,14 @@ Optional flags and environment overrides:
 - `LIBDAVE_VERSION=v1.x.y ./build.sh --update-libdave` — test a custom `libdave` release.
 
 ### 2. Deploy (as `root`)
-Switch to `root` (e.g. `su -`), enter the repository directory, and run `./deploy`:
+Switch to `root` (e.g. `su -`) and invoke `deploy` directly by its full path (it resolves binaries, `libdave.so`, `config/`, and `static/` relative to its own location — no `cd` needed):
 ```bash
 # As root:
 # Read-only environment & inconsistency check (Doctor)
-./deploy --check
+/home/<user>/Projects/VLX_ChatBridge/deploy --check
 
 # Interactive install or update (stops services, deploys atomically, restarts & verifies)
-./deploy
+/home/<user>/Projects/VLX_ChatBridge/deploy
 ```
 `./deploy` auto-detects **INSTALL** vs **UPDATE**, checks `ffmpeg`/`libdave`/permissions/YAML/EventSub secrets/legacy CGI webhooks, stops active services before replacing binaries, creates `/opt/VLX_ChatBridge/{bin,lib,etc,var,static}`, atomically deploys the binaries to `/opt/VLX_ChatBridge/bin/` and bundles `libdave.so` into `/opt/VLX_ChatBridge/lib/` (resolved at runtime via `RUNPATH $ORIGIN/../lib`), initializes SQLite and merged `.settings` (`0600`), syncs hardened systemd units, and restarts/verifies `chatbridge.service` and `chatbridge-frontend.service`.
 
