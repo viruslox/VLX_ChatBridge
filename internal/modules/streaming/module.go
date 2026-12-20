@@ -2,6 +2,7 @@ package streaming
 
 import (
 	"log"
+	"sync"
 
 	"VLX_ChatBridge/internal/core/audio"
 	"VLX_ChatBridge/internal/core/config"
@@ -9,10 +10,11 @@ import (
 )
 
 type Module struct {
-	config      *config.Config
-	controller  module.Controller
-	srtMixer    *audio.Mixer
-	srt         *SRTManager
+	config     *config.Config
+	controller module.Controller
+	mu         sync.Mutex
+	srtMixer   *audio.Mixer
+	srt        *SRTManager
 }
 
 func NewModule(cfg *config.Config, ctrl module.Controller) *Module {
@@ -27,15 +29,20 @@ func (m *Module) Start() error {
 
 	srtOutChan := make(chan []byte, 1024)
 
-	m.srtMixer = audio.NewMixer("SRT", m.config.Streaming.Volume, true, audio.SRTChannel, srtOutChan)
-	if err := m.srtMixer.Start(); err != nil {
+	mixer := audio.NewMixer("SRT", m.config.Streaming.Volume, true, audio.SRTChannel, srtOutChan)
+	if err := mixer.Start(); err != nil {
 		log.Printf("[Streaming] SRT Mixer start error: %v", err)
 	}
 
-	m.srt = NewSRTManager(m.config, srtOutChan)
-	if err := m.srt.Start(); err != nil {
+	srtMgr := NewSRTManager(m.config, srtOutChan)
+	if err := srtMgr.Start(); err != nil {
 		log.Printf("[Streaming] SRT manager start error: %v", err)
 	}
+
+	m.mu.Lock()
+	m.srtMixer = mixer
+	m.srt = srtMgr
+	m.mu.Unlock()
 
 	log.Println("[Streaming] Started successfully.")
 	return nil
@@ -44,12 +51,19 @@ func (m *Module) Start() error {
 func (m *Module) Stop() error {
 	log.Println("[Streaming] Stopping module...")
 
-	if m.srt != nil {
-		m.srt.Stop()
+	m.mu.Lock()
+	srtMgr := m.srt
+	mixer := m.srtMixer
+	m.srt = nil
+	m.srtMixer = nil
+	m.mu.Unlock()
+
+	if srtMgr != nil {
+		srtMgr.Stop()
 	}
 
-	if m.srtMixer != nil {
-		m.srtMixer.Stop()
+	if mixer != nil {
+		mixer.Stop()
 	}
 
 	log.Println("[Streaming] Stopped successfully.")
@@ -62,7 +76,10 @@ func (m *Module) Name() string {
 
 // SetVolume dynamically updates the live SRT audio mixer volume (0..100).
 func (m *Module) SetVolume(v int) {
-	if m.srtMixer != nil {
-		m.srtMixer.SetVolume(v)
+	m.mu.Lock()
+	mixer := m.srtMixer
+	m.mu.Unlock()
+	if mixer != nil {
+		mixer.SetVolume(v)
 	}
 }

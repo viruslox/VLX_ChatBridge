@@ -141,16 +141,27 @@ func (m *Module) controlWriterLoop(stop <-chan struct{}) {
 					continue
 				}
 
-				// Write to control socket, newline delimited json
+				// Write to control socket, newline delimited json.
+				// If a previously open socket went stale (e.g. VisionBridge restarted),
+				// reconnect once immediately and retry so the first command is never dropped.
 				outData = append(outData, '\n')
 
 				conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
 				_, err = conn.Write(outData)
 				if err != nil {
-					// Reconnect next time
-					conn.Close()
+					_ = conn.Close()
 					conn = nil
-					break // Break out of sending loop if connection drops
+					if retryConn, dialErr := net.Dial("unix", socketPath); dialErr == nil {
+						conn = retryConn
+						conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+						if _, retryErr := conn.Write(outData); retryErr != nil {
+							_ = conn.Close()
+							conn = nil
+							break
+						}
+					} else {
+						break
+					}
 				}
 			}
 		}
