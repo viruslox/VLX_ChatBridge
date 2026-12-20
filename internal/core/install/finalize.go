@@ -58,7 +58,7 @@ func initializeDatabase(varDir string) error {
 	return nil
 }
 
-func finalizeInstallation(etcDir, baseDir, chosenUser string) {
+func finalizeInstallation(etcDir, baseDir, chosenUser string, frontendInstalled bool) {
 	fmt.Println("\nFinalizing installation...")
 
 	varDir := filepath.Join(baseDir, "var")
@@ -82,6 +82,14 @@ func finalizeInstallation(etcDir, baseDir, chosenUser string) {
 		fmt.Printf("Ensured database.path in %s\n", settingsPath)
 	}
 
+	// Enforce secure permissions on settings files even on upgrade from older installs
+	for _, name := range []string{"chatbridge.settings", "frontend.settings"} {
+		p := filepath.Join(etcDir, name)
+		if _, err := os.Stat(p); err == nil {
+			_ = os.Chmod(p, 0600)
+		}
+	}
+
 	// Change ownership recursively
 	fmt.Printf("Changing ownership of %s to user '%s'...\n", baseDir, chosenUser)
 	cmd := exec.Command("chown", "-R", fmt.Sprintf("%s:", chosenUser), baseDir)
@@ -91,21 +99,38 @@ func finalizeInstallation(etcDir, baseDir, chosenUser string) {
 		fmt.Println("Ownership changed successfully.")
 	}
 
-	// Best-effort: add chosenUser to the visionbridge group if it exists on the host
-	// so /tmp/vlx_control.sock (0770) is accessible without manual group assignment.
-	if err := exec.Command("getent", "group", "visionbridge").Run(); err == nil {
-		if err := exec.Command("usermod", "-a", "-G", "visionbridge", chosenUser).Run(); err != nil {
-			log.Printf("Warning: Failed to add '%s' to 'visionbridge' group: %v", chosenUser, err)
-		} else {
-			fmt.Printf("Added user '%s' to 'visionbridge' group for IPC socket access.\n", chosenUser)
+	// Best-effort: add chosenUser to visionbridge and frameflow groups if present on the host
+	// so /opt/sockets/vlx_control.sock (0770) is accessible regardless of installation order.
+	for _, grp := range []string{"visionbridge", "frameflow"} {
+		if err := exec.Command("getent", "group", grp).Run(); err == nil {
+			if err := exec.Command("usermod", "-a", "-G", grp, chosenUser).Run(); err != nil {
+				log.Printf("Warning: Failed to add '%s' to '%s' group: %v", chosenUser, grp, err)
+			} else {
+				fmt.Printf("Added user '%s' to '%s' group for IPC socket access.\n", chosenUser, grp)
+			}
 		}
 	}
 
-	installSystemdService(baseDir, settingsPath, chosenUser)
+	installSystemdUnit(
+		"/etc/systemd/system/chatbridge.service",
+		"chatbridge.service",
+		GenerateSystemdUnit(baseDir, settingsPath, chosenUser),
+	)
+
+	if frontendInstalled {
+		frontendSettings := filepath.Join(etcDir, "frontend.settings")
+		installSystemdUnit(
+			"/etc/systemd/system/chatbridge-frontend.service",
+			"chatbridge-frontend.service",
+			GenerateFrontendSystemdUnit(baseDir, frontendSettings, chosenUser),
+		)
+	}
 
 	fmt.Println("\nInstallation complete.")
 }
 
+// GenerateSystemdUnit renders the hardened systemd unit file for the main VLX_ChatBridge daemon.
+// Note: MemoryDenyWriteExecute is intentionally omitted to avoid breaking CGO libdave.so or FFmpeg subprocesses.
 func GenerateSystemdUnit(baseDir, settingsPath, chosenUser string) string {
 	return fmt.Sprintf(`[Unit]
 Description=VLX ChatBridge Daemon
@@ -115,27 +140,97 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=%s
+Group=%s
 WorkingDirectory=%s
 ExecStart=%s/bin/VLX_ChatBridge -config %s
 Restart=always
 RestartSec=3
 
+# Systemd sandboxing (CGO libdave + FFmpeg compatible profile)
+ProtectSystem=strict
+ReadWritePaths=%s/var %s/etc -/opt/sockets
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
 [Install]
 WantedBy=multi-user.target
-`, chosenUser, baseDir, baseDir, settingsPath)
+`, chosenUser, chosenUser, baseDir, baseDir, settingsPath, baseDir, baseDir)
 }
 
-func installSystemdService(baseDir, settingsPath, chosenUser string) {
-	unitPath := "/etc/systemd/system/chatbridge.service"
-	content := GenerateSystemdUnit(baseDir, settingsPath, chosenUser)
+// GenerateFrontendSystemdUnit renders the hardened systemd unit file for VLX_ChatBridge_frontend.
+func GenerateFrontendSystemdUnit(baseDir, frontendSettingsPath, chosenUser string) string {
+	return fmt.Sprintf(`[Unit]
+Description=VLX ChatBridge Web Control Panel
+After=network-online.target chatbridge.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%s
+Group=%s
+WorkingDirectory=%s
+ExecStart=%s/bin/VLX_ChatBridge_frontend -config %s
+Restart=always
+RestartSec=3
+
+# Systemd sandboxing (read-only pure Go reverse proxy)
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+MemoryDenyWriteExecute=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
+`, chosenUser, chosenUser, baseDir, baseDir, frontendSettingsPath)
+}
+
+func installSystemdUnit(unitPath, unitName, content string) {
 	if err := os.WriteFile(unitPath, []byte(content), 0644); err != nil {
 		log.Printf("Warning: Failed to write systemd unit %s: %v", unitPath, err)
 		return
 	}
 	fmt.Println("Installed systemd service at", unitPath)
 	_ = exec.Command("systemctl", "daemon-reload").Run()
-	if err := exec.Command("systemctl", "enable", "chatbridge.service").Run(); err != nil {
-		log.Printf("Warning: Failed to enable chatbridge.service: %v", err)
+	if err := exec.Command("systemctl", "enable", unitName).Run(); err != nil {
+		log.Printf("Warning: Failed to enable %s: %v", unitName, err)
 	}
 }
 
@@ -167,7 +262,7 @@ func updateSettingIfDefault(settingsPath, key, value, defaultVal string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(settingsPath, out, 0640)
+	return writeFileAtomic(settingsPath, out, 0600)
 }
 
 func retrieveScalarValue(mapping *yaml.Node, keys []string) string {
@@ -219,7 +314,7 @@ func updateSetting(settingsPath, key, value string) error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(settingsPath, out, 0640)
+	return writeFileAtomic(settingsPath, out, 0600)
 }
 
 func updateNested(mapping *yaml.Node, keys []string, value string) {

@@ -31,7 +31,7 @@ func trimQuotes(s string) string {
 // ignored; missing values fall back to sensible defaults.
 func loadFrontendConfig(path string) frontendConfig {
 	cfg := frontendConfig{
-		BindAddr:    "0.0.0.0",
+		BindAddr:    "127.0.0.1",
 		BindPort:    "8090",
 		BackendAddr: "127.0.0.1",
 		BackendPort: "8760",
@@ -74,9 +74,13 @@ func loadFrontendConfig(path string) frontendConfig {
 		v = trimQuotes(strings.TrimSpace(v))
 		switch k {
 		case "bind_address":
-			cfg.BindAddr = v
+			if v != "" {
+				cfg.BindAddr = v
+			}
 		case "bind_port":
-			cfg.BindPort = v
+			if v != "" {
+				cfg.BindPort = v
+			}
 		case "CB_GUI_USER":
 			cfg.GUIUser = v
 		case "CB_GUI_PASS":

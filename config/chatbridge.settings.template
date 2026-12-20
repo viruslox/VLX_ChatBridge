@@ -32,7 +32,9 @@ server:
     - "https://net.example.com"
     - "http://localhost:8000"
     - "http://127.0.0.1:8000"
-  # TCP port for serving HTML overlays (/static/*_overlay.html) and Twitch EventSub webhooks.
+  # IP address and TCP port for serving HTML overlays (/static/*_overlay.html) and Twitch EventSub webhooks.
+  # Keep bind_address on 127.0.0.1 behind Apache/ngrok; set to 0.0.0.0 only if direct LAN/VPN access is required.
+  bind_address: "127.0.0.1"
   port: "8000"
 
 # Twitch EventSub & IRC Chat Configuration
@@ -108,7 +110,7 @@ audio_source:
 # VLX Connector Configuration (Local IPC Writer -> VLX_VisionBridge)
 connector:
   ipc_control_out: yes                            # Enable forwarding of ipc_control actions and scene changes to VisionBridge.
-  control_socket: "/tmp/vlx_control.sock"         # Unix domain socket path shared with VLX_VisionBridge.
+  control_socket: "/opt/sockets/vlx_control.sock" # Unix domain socket path shared with VLX_VisionBridge (group: frameflow).
 
 # Cross-Platform Discord Go-Live & Stream-End Announcer
 # Go-live fires when Twitch and/or YouTube confirm a live broadcast. If both go live within

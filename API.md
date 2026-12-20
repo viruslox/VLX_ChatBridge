@@ -96,6 +96,28 @@ Adjust the volume of a specific layer in real time (0-100).
 }
 ```
 
+### Switching MediaMTX Egress Live / Offline (`set_egress_state`)
+Toggle a named restream target configured under `egress.targets` in `visionbridge.settings` (e.g. `twitch` or `youtube`) live via VisionBridge's MediaMTX v3 REST client — zero service restarts, zero Apache CGI, zero `sudo`:
+
+```json
+{
+  "auto_delete": true,
+  "description": "Go LIVE on Twitch via VisionBridge egress control",
+  "actions": [
+    {
+      "transport": "ipc",
+      "action": "set_egress_state",
+      "target": "twitch",
+      "payload": {
+        "enabled": true
+      }
+    }
+  ]
+}
+```
+
+*(For an emergency clean restart of VisionBridge or ChatBridge without `sudo`/CGI, send an authenticated `POST` webhook to `http://127.0.0.1:8770/api/shutdown` or `http://127.0.0.1:8760/api/shutdown`; systemd's `Restart=always` brings the daemon back automatically in 3 s.)*
+
 ---
 
 ## 3. Controlling FrameFlow (Webhook Transport)

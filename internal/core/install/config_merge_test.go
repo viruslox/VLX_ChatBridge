@@ -155,3 +155,41 @@ func TestInstallStaticAssetsRemovesLegacyGPSOverlays(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerateSystemdUnitsHardening(t *testing.T) {
+	backend := GenerateSystemdUnit("/opt/VLX_ChatBridge", "/opt/VLX_ChatBridge/etc/chatbridge.settings", "chatbridge")
+	for _, want := range []string{
+		"User=chatbridge",
+		"Group=chatbridge",
+		"ProtectSystem=strict",
+		"ReadWritePaths=/opt/VLX_ChatBridge/var /opt/VLX_ChatBridge/etc -/opt/sockets",
+		"ProtectHome=true",
+		"PrivateTmp=true",
+		"NoNewPrivileges=true",
+		"UMask=0077",
+	} {
+		if !strings.Contains(backend, want) {
+			t.Errorf("chatbridge backend unit missing %q:\n%s", want, backend)
+		}
+	}
+	if strings.Contains(backend, "MemoryDenyWriteExecute=true") {
+		t.Errorf("chatbridge backend unit must NOT enable MemoryDenyWriteExecute=true (CGO libdave + ffmpeg)")
+	}
+
+	frontend := GenerateFrontendSystemdUnit("/opt/VLX_ChatBridge", "/opt/VLX_ChatBridge/etc/frontend.settings", "chatbridge")
+	for _, want := range []string{
+		"User=chatbridge",
+		"ProtectSystem=strict",
+		"ProtectHome=true",
+		"PrivateTmp=true",
+		"MemoryDenyWriteExecute=true",
+		"NoNewPrivileges=true",
+	} {
+		if !strings.Contains(frontend, want) {
+			t.Errorf("chatbridge frontend unit missing %q:\n%s", want, frontend)
+		}
+	}
+	if strings.Contains(frontend, "ReadWritePaths=") {
+		t.Errorf("chatbridge frontend unit should be read-only:\n%s", frontend)
+	}
+}

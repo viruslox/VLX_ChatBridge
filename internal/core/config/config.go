@@ -59,6 +59,7 @@ type ModulesConfig struct {
 
 type ServerConfig struct {
 	BaseURL        string   `yaml:"base_url"`
+	BindAddress    string   `yaml:"bind_address"`
 	Port           string   `yaml:"port"`
 	PathPrefix     string   `yaml:"path_prefix"`
 	WebsocketPath  string   `yaml:"websocket_path"`

@@ -85,7 +85,7 @@ func (m *Module) controlWriterLoop(stop <-chan struct{}) {
 	var err error
 	socketPath := m.config.Connector.ControlSocket
 	if socketPath == "" {
-		socketPath = "/tmp/vlx_control.sock"
+		socketPath = "/opt/sockets/vlx_control.sock"
 	}
 
 	for {

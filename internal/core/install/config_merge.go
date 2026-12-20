@@ -46,7 +46,7 @@ func handleConfigurationFiles(etcDir string) {
 			targetPath := filepath.Join(etcDir, targetName)
 
 			if _, err := os.Stat(targetPath); os.IsNotExist(err) {
-				if err := copyFile(path, targetPath, 0640); err != nil {
+				if err := copyFile(path, targetPath, 0600); err != nil {
 					log.Printf("Failed to copy template %s to %s: %v", path, targetPath, err)
 				} else {
 					fmt.Printf("Copied %s to %s\n", d.Name(), targetPath)
@@ -181,7 +181,7 @@ func mergeYamlConfig(existingPath, templatePath string) error {
 	}
 	if hasKeyVal {
 		merged := mergeKeyValueContent(string(templateData), string(existingData))
-		return writeFileAtomic(existingPath, []byte(merged), 0640)
+		return writeFileAtomic(existingPath, []byte(merged), 0600)
 	}
 
 	var existingNode yaml.Node
@@ -213,7 +213,7 @@ func mergeYamlConfig(existingPath, templatePath string) error {
 		return err
 	}
 
-	return writeFileAtomic(existingPath, outData, 0640)
+	return writeFileAtomic(existingPath, outData, 0600)
 }
 
 // mergeNodes synchronizes dst MappingNode against src (template) MappingNode:

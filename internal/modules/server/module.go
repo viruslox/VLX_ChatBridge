@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"VLX_ChatBridge/internal/core/config"
@@ -31,7 +32,11 @@ func NewModule(cfg *config.Config, ctrl module.Controller, mux *http.ServeMux) *
 func (m *Module) Start() error {
 	log.Println("[Server] Starting module...")
 
-	port := m.config.Server.Port
+	bindAddr := strings.TrimSpace(m.config.Server.BindAddress)
+	if bindAddr == "" {
+		bindAddr = "127.0.0.1"
+	}
+	port := strings.TrimSpace(m.config.Server.Port)
 	if port == "" {
 		port = "8000"
 	}
@@ -39,7 +44,7 @@ func (m *Module) Start() error {
 	// A fresh http.Server per start (over the already-registered mux) makes the
 	// listener safe to bring up and down repeatedly.
 	srv := &http.Server{
-		Addr:    ":" + port,
+		Addr:    bindAddr + ":" + port,
 		Handler: m.mux,
 	}
 	m.server = srv

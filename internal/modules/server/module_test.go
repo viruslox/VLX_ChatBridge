@@ -25,3 +25,17 @@ func TestServerDoesNotRegisterLegacyGPSRoute(t *testing.T) {
 		t.Fatalf("expected 404 Not Found for removed /api/gps endpoint, got %d", rr.Code)
 	}
 }
+
+func TestServerDefaultBindAddressIsLoopback(t *testing.T) {
+	mux := http.NewServeMux()
+	cfg := &config.Config{Server: config.ServerConfig{Port: "0"}}
+	m := NewModule(cfg, nil, mux)
+	if err := m.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	defer func() { _ = m.Stop() }()
+
+	if m.server == nil || m.server.Addr != "127.0.0.1:0" {
+		t.Fatalf("expected default server bind 127.0.0.1:0, got %+v", m.server)
+	}
+}

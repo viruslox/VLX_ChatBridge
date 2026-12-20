@@ -33,8 +33,6 @@ func Run() {
 		baseDir,
 		binDir,
 		libDir,
-		etcDir,
-		varDir,
 		staticDir,
 		filepath.Join(staticDir, "alerts"),
 		filepath.Join(staticDir, "chat", "everyone"),
@@ -47,6 +45,12 @@ func Run() {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			log.Fatalf("Failed to create directory %s: %v", dir, err)
 		}
+	}
+	for _, dir := range []string{etcDir, varDir} {
+		if err := os.MkdirAll(dir, 0750); err != nil {
+			log.Fatalf("Failed to create directory %s: %v", dir, err)
+		}
+		_ = os.Chmod(dir, 0750)
 	}
 	fmt.Println("Created installation directories in", baseDir)
 
@@ -70,15 +74,18 @@ func Run() {
 
 	// Determine frontend executable path
 	exeDir := filepath.Dir(exePath)
+	frontendInstalled := false
 	frontendExePath := filepath.Join(exeDir, "VLX_ChatBridge_frontend")
 	if _, err := os.Stat(frontendExePath); err == nil {
 		destFrontendPath := filepath.Join(binDir, "VLX_ChatBridge_frontend")
 		if isSameFile(frontendExePath, destFrontendPath) {
 			fmt.Println("Frontend executable already in place at", destFrontendPath)
+			frontendInstalled = true
 		} else if err := copyFile(frontendExePath, destFrontendPath, 0755); err != nil {
 			log.Printf("Warning: Failed to copy frontend executable to %s: %v", destFrontendPath, err)
 		} else {
 			fmt.Println("Copied frontend executable to", destFrontendPath)
+			frontendInstalled = true
 		}
 	} else {
 		log.Printf("Warning: Frontend executable not found at %s. Skipping frontend install.", frontendExePath)
@@ -95,7 +102,7 @@ func Run() {
 	chosenUser := promptAndManageUser()
 
 	// 6. Finalize Settings & Ownership
-	finalizeInstallation(etcDir, baseDir, chosenUser)
+	finalizeInstallation(etcDir, baseDir, chosenUser, frontendInstalled)
 }
 
 func isSameFile(a, b string) bool {
