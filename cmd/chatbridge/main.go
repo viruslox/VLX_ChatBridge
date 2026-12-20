@@ -10,7 +10,6 @@ import (
 
 	"VLX_ChatBridge/internal/core/config"
 	"VLX_ChatBridge/internal/core/controlapi"
-	"VLX_ChatBridge/internal/core/install"
 	"VLX_ChatBridge/internal/core/module"
 	"VLX_ChatBridge/internal/modules/audiobridge"
 	"VLX_ChatBridge/internal/modules/audiosource"
@@ -43,11 +42,6 @@ func ResolveConfigPath(explicitPath, envPath string) string {
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "install" {
-		install.Run()
-		return
-	}
-
 	configFlag := flag.String("config", "", "Path to configuration file")
 	flag.Parse()
 

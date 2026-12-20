@@ -8,7 +8,7 @@ echo "Cleaning VLX_ChatBridge build artifacts and caches..."
 
 # Remove main build outputs and stray directories
 rm -rf build/ bin/ godave/
-rm -f VLX_ChatBridge VLX_ChatBridge_frontend chatbridge
+rm -f VLX_ChatBridge VLX_ChatBridge_frontend deploy chatbridge
 
 # Remove frontend artifacts
 rm -rf frontend_app/node_modules/ frontend_app/dist/ frontend_app/.svelte-kit/ node_modules/ internal/ui/dist/

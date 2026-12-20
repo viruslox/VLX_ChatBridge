@@ -157,10 +157,13 @@ Optional flags and environment overrides:
 
 ### 2. Deploy (as root)
 ```bash
-# Using sudo or from a root shell (su -)
-sudo ./VLX_ChatBridge install
+# Read-only environment & inconsistency check (Doctor)
+sudo ./deploy --check
+
+# Interactive install or update (stops services, deploys atomically, restarts & verifies)
+sudo ./deploy
 ```
-The installer creates `/opt/VLX_ChatBridge/{bin,lib,etc,var,static}`, atomically deploys the binaries to `/opt/VLX_ChatBridge/bin/` and bundles `libdave.so` into `/opt/VLX_ChatBridge/lib/` (resolved at runtime via `RUNPATH $ORIGIN/../lib`, so `chatbridge.service` never depends on the build user's `$HOME` permissions), initializes the SQLite database and configuration, sets ownership, and enables `chatbridge.service`.
+`./deploy` auto-detects **INSTALL** vs **UPDATE**, checks `ffmpeg`/`libdave`/permissions/YAML/EventSub secrets/legacy CGI webhooks, stops active services before replacing binaries, creates `/opt/VLX_ChatBridge/{bin,lib,etc,var,static}`, atomically deploys the binaries to `/opt/VLX_ChatBridge/bin/` and bundles `libdave.so` into `/opt/VLX_ChatBridge/lib/` (resolved at runtime via `RUNPATH $ORIGIN/../lib`), initializes SQLite and merged `.settings` (`0600`), syncs hardened systemd units, and restarts/verifies `chatbridge.service` and `chatbridge-frontend.service`.
 
 ---
 
@@ -380,7 +383,7 @@ Commands support `"auto_delete": true` to silently execute commands: ChatBridge 
 Configure `announce` to notify Discord when streams go live or end. If Twitch and YouTube go live within `combine_window` seconds, they merge into a single webhook; rich embeds are optional (`embed_enable`).
 
 ### Running as a service (systemd)
-Running `sudo ./VLX_ChatBridge install` (or `./VLX_ChatBridge install` as `root`) deploys `/opt/VLX_ChatBridge` — including binaries (`bin/`), the bundled `libdave.so` shared library (`lib/`), `static/` overlays, and `static/chat/{everyone,subscribers,vips,owner,announcements}` folders — using atomic file replacement so upgrades are safe even while the service is running, and enables `/etc/systemd/system/chatbridge.service`:
+Running `sudo ./deploy` (compiled by `./build.sh`) checks environment inconsistencies, stops active services during upgrades, deploys `/opt/VLX_ChatBridge` — including binaries (`bin/`), the bundled `libdave.so` shared library (`lib/`), `static/` overlays, and `static/chat/{everyone,subscribers,vips,owner,announcements}` folders — using atomic file replacement, syncs hardened `/etc/systemd/system/chatbridge*.service` units, and restarts/verifies them:
 ```bash
 sudo systemctl status chatbridge.service
 sudo systemctl restart chatbridge.service
