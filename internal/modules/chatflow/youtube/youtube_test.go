@@ -255,3 +255,51 @@ func TestHandleCommand(t *testing.T) {
 		})
 	}
 }
+
+func TestStop_Idempotent(t *testing.T) {
+	c := &Client{stopChan: make(chan struct{})}
+	c.Stop()
+	// Second Stop must not panic with close of closed channel
+	c.Stop()
+}
+
+func TestProcessMessages_NilSafe(t *testing.T) {
+	logger := zap.NewNop()
+	hub := websocket.NewHub(logger)
+	hub.Broadcast = make(chan []byte, 4)
+	defer hub.Stop()
+
+	cfg := &config.Config{
+		Overlay: config.OverlayConfig{
+			Enable: true,
+			Alerts: config.OverlayTargetConfig{HTML: true},
+		},
+	}
+	c := &Client{config: cfg, hub: hub, logger: logger}
+
+	// None of these malformed/partial items should panic
+	items := []*youtube.LiveChatMessage{
+		nil,
+		{Snippet: nil, AuthorDetails: nil},
+		{Snippet: &youtube.LiveChatMessageSnippet{DisplayMessage: "!test"}, AuthorDetails: nil},
+		{
+			Snippet: &youtube.LiveChatMessageSnippet{
+				SuperChatDetails: &youtube.LiveChatSuperChatDetails{AmountDisplayString: "$1.00"},
+			},
+			AuthorDetails: nil,
+		},
+		{
+			Snippet: &youtube.LiveChatMessageSnippet{
+				SuperStickerDetails: &youtube.LiveChatSuperStickerDetails{
+					AmountDisplayString:  "$2.00",
+					SuperStickerMetadata: nil,
+				},
+			},
+			AuthorDetails: nil,
+		},
+	}
+	c.processMessages(items)
+	if len(hub.Broadcast) != 2 {
+		t.Fatalf("expected 2 safe broadcasts (superchat + supersticker), got %d", len(hub.Broadcast))
+	}
+}

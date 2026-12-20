@@ -47,6 +47,7 @@ type Client struct {
 	logger          *zap.Logger
 	limiter         *rate.Limiter // Rate Limiter
 	stopChan        chan struct{}
+	stopOnce        sync.Once
 	presence        *twitch.PresenceTracker
 	announcer       *announcer.Announcer
 	lastVideoTitle  string
@@ -126,7 +127,8 @@ func (c *Client) Start() {
 		c.logger.Info("Starting YouTube module initialization...")
 
 		if err := c.ensureLiveChatID(); err != nil {
-			c.logger.Error("YouTube Initialization failed. Polling halted.", zap.Error(err))
+			c.logger.Info("No active YouTube live stream at startup; entering re-init monitor loop.", zap.Error(err))
+			c.reinitLoop()
 			return
 		}
 
@@ -135,9 +137,27 @@ func (c *Client) Start() {
 	}()
 }
 
+// stopContext returns a context cancelled automatically when Stop() closes stopChan.
+func (c *Client) stopContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if c.stopChan == nil {
+		return ctx, cancel
+	}
+	go func() {
+		select {
+		case <-c.stopChan:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel
+}
+
 func (c *Client) ensureLiveChatID() error {
 	// Rate Limit Check
-	if err := c.limiter.Wait(context.Background()); err != nil {
+	ctx, cancel := c.stopContext(15 * time.Second)
+	defer cancel()
+	if err := c.limiter.Wait(ctx); err != nil {
 		return err
 	}
 
@@ -148,7 +168,9 @@ func (c *Client) ensureLiveChatID() error {
 	c.logger.Info("Found active live stream", zap.String("videoID", videoID))
 
 	// Rate Limit Check before next call
-	if err := c.limiter.Wait(context.Background()); err != nil {
+	ctx2, cancel2 := c.stopContext(15 * time.Second)
+	defer cancel2()
+	if err := c.limiter.Wait(ctx2); err != nil {
 		return err
 	}
 
@@ -181,7 +203,9 @@ func (c *Client) ensureLiveChatID() error {
 }
 
 func (c *Client) fetchLiveChatID(videoID string) (string, error) {
-	videoCall := c.service.Videos.List([]string{"liveStreamingDetails", "snippet"}).Id(videoID)
+	ctx, cancel := c.stopContext(15 * time.Second)
+	defer cancel()
+	videoCall := c.service.Videos.List([]string{"liveStreamingDetails", "snippet"}).Id(videoID).Context(ctx)
 	videoResponse, err := videoCall.Do()
 	if err != nil {
 		return "", fmt.Errorf("videos API failed: %w", err)
@@ -208,7 +232,9 @@ func (c *Client) fetchLiveChatID(videoID string) (string, error) {
 // ErrNoActiveStream), so a transient chat-poll error does not false-positive an
 // end announce.
 func (c *Client) confirmStreamEnded() bool {
-	if err := c.limiter.Wait(context.Background()); err != nil {
+	ctx, cancel := c.stopContext(15 * time.Second)
+	defer cancel()
+	if err := c.limiter.Wait(ctx); err != nil {
 		return false
 	}
 	_, err := c.fetchActiveVideoID()
@@ -216,11 +242,14 @@ func (c *Client) confirmStreamEnded() bool {
 }
 
 func (c *Client) fetchActiveVideoID() (string, error) {
+	ctx, cancel := c.stopContext(15 * time.Second)
+	defer cancel()
 	call := c.service.Search.List([]string{"id"}).
 		ChannelId(c.channelID).
 		EventType("live").
 		Type("video").
-		MaxResults(1)
+		MaxResults(1).
+		Context(ctx)
 
 	response, err := call.Do()
 	if err != nil {
@@ -296,15 +325,19 @@ func (c *Client) reinitLoop() {
 }
 
 func (c *Client) Stop() {
-	if c == nil {
+	if c == nil || c.stopChan == nil {
 		return
 	}
-	close(c.stopChan)
+	c.stopOnce.Do(func() {
+		close(c.stopChan)
+	})
 }
 
 func (c *Client) pollChat() error {
 	// Rate Limit Check
-	if err := c.limiter.Wait(context.Background()); err != nil {
+	ctx, cancel := c.stopContext(15 * time.Second)
+	defer cancel()
+	if err := c.limiter.Wait(ctx); err != nil {
 		return fmt.Errorf("rate limiter error: %w", err)
 	}
 
@@ -318,7 +351,7 @@ func (c *Client) pollChat() error {
 	}
 	liveChatID := state.LiveChatID.String
 
-	call := c.service.LiveChatMessages.List(liveChatID, []string{"snippet", "authorDetails"}).MaxResults(200)
+	call := c.service.LiveChatMessages.List(liveChatID, []string{"snippet", "authorDetails"}).MaxResults(200).Context(ctx)
 
 	if state.NextPageToken.Valid && state.NextPageToken.String != "" {
 		call.PageToken(state.NextPageToken.String)
@@ -352,24 +385,34 @@ func (c *Client) updateState(state *database.YouTubeState, response *youtube.Liv
 
 func (c *Client) processMessages(items []*youtube.LiveChatMessage) {
 	for _, item := range items {
+		if item == nil {
+			continue
+		}
 		author := item.AuthorDetails
+		authorName := ""
+		if author != nil {
+			authorName = author.DisplayName
+		}
 		if c.presence != nil && author != nil {
 			c.presence.Touch(author.DisplayName)
 		}
 		snippet := item.Snippet
+		if snippet == nil {
+			continue
+		}
 
 		// Handle Super Chats
 		if snippet.SuperChatDetails != nil {
 			payload := map[string]interface{}{
 				"type":          "youtube_super_chat",
-				"user_name":     author.DisplayName,
+				"user_name":     authorName,
 				"amount_string": snippet.SuperChatDetails.AmountDisplayString,
 				"message":       snippet.SuperChatDetails.UserComment,
 				"tier":          snippet.SuperChatDetails.Tier,
 			}
 			c.broadcast(payload)
 			c.logger.Info("Super Chat detected",
-				zap.String("user", author.DisplayName),
+				zap.String("user", authorName),
 				zap.String("amount", snippet.SuperChatDetails.AmountDisplayString),
 			)
 			continue
@@ -377,19 +420,23 @@ func (c *Client) processMessages(items []*youtube.LiveChatMessage) {
 
 		// Handle Super Stickers
 		if snippet.SuperStickerDetails != nil {
+			stickerAlt := ""
+			if snippet.SuperStickerDetails.SuperStickerMetadata != nil {
+				stickerAlt = snippet.SuperStickerDetails.SuperStickerMetadata.AltText
+			}
 			payload := map[string]interface{}{
 				"type":          "youtube_super_sticker",
-				"user_name":     author.DisplayName,
+				"user_name":     authorName,
 				"amount_string": snippet.SuperStickerDetails.AmountDisplayString,
-				"sticker_alt":   snippet.SuperStickerDetails.SuperStickerMetadata.AltText,
+				"sticker_alt":   stickerAlt,
 			}
 			c.broadcast(payload)
-			c.logger.Info("Super Sticker detected", zap.String("user", author.DisplayName))
+			c.logger.Info("Super Sticker detected", zap.String("user", authorName))
 			continue
 		}
 
 		// Handle Text Commands
-		if snippet.DisplayMessage != "" && strings.HasPrefix(snippet.DisplayMessage, "!") {
+		if snippet.DisplayMessage != "" && strings.HasPrefix(snippet.DisplayMessage, "!") && author != nil {
 			c.handleCommand(snippet.DisplayMessage, author)
 		}
 	}

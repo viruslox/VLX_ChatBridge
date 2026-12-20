@@ -188,6 +188,13 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+const maxControlBodyBytes = 256 << 10 // 256 KiB cap for control API JSON requests
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst interface{}) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxControlBodyBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -285,7 +292,7 @@ func (s *Server) handleModuleToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req moduleToggleReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -333,7 +340,7 @@ func (s *Server) handleFeatureToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req featureToggleReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -448,7 +455,7 @@ func (s *Server) handleVolumeSet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req volumeSetReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}
@@ -627,7 +634,7 @@ func (s *Server) handleCommandRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req commandRunReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -488,14 +489,19 @@ func (c *ChatClient) getValidToken(userID string) (string, error) {
 
 	// Token expired, attempt refresh
 	reqURL := "https://id.twitch.tv/oauth2/token"
-	data := fmt.Sprintf("client_id=%s&client_secret=%s&grant_type=refresh_token&refresh_token=%s",
-		c.config.Twitch.ClientID, c.config.Twitch.ClientSecret, creds.RefreshToken)
+	form := url.Values{}
+	form.Set("client_id", c.config.Twitch.ClientID)
+	form.Set("client_secret", c.config.Twitch.ClientSecret)
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", creds.RefreshToken)
 
-	req, err := http.NewRequest("POST", reqURL, strings.NewReader(data))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Add("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil || resp.StatusCode != 200 {
@@ -824,8 +830,15 @@ func (c *ChatClient) processMediaCommand(commandName string, message twitch.Priv
 
 	if lookup.cmdData.AutoDelete {
 		go func() {
-			reqURL := fmt.Sprintf("https://api.twitch.tv/helix/moderation/chat?broadcaster_id=%s&moderator_id=%s&message_id=%s", message.RoomID, message.RoomID, message.ID)
-			req, err := http.NewRequest(http.MethodDelete, reqURL, nil)
+			reqURL := fmt.Sprintf(
+				"https://api.twitch.tv/helix/moderation/chat?broadcaster_id=%s&moderator_id=%s&message_id=%s",
+				url.QueryEscape(message.RoomID),
+				url.QueryEscape(message.RoomID),
+				url.QueryEscape(message.ID),
+			)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodDelete, reqURL, nil)
 			if err != nil {
 				c.logger.Error("Failed to create delete message request", zap.String("command", commandName), zap.Error(err))
 				return

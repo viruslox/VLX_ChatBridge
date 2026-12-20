@@ -67,7 +67,9 @@ func (c *ChatClient) resolveBroadcasterID() (string, error) {
 	}
 
 	reqURL := "https://api.twitch.tv/helix/users?login=" + url.QueryEscape(login)
-	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -109,7 +111,9 @@ func (c *ChatClient) resolveUserIDByLogin(login string) (string, error) {
 		return "", err
 	}
 	reqURL := "https://api.twitch.tv/helix/users?login=" + url.QueryEscape(login)
-	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return "", err
 	}
@@ -181,7 +185,9 @@ func (c *ChatClient) getFollowedAt(targetUserID string) (time.Time, bool, error)
 		"https://api.twitch.tv/helix/channels/followers?broadcaster_id=%s&user_id=%s",
 		url.QueryEscape(broadcasterID), url.QueryEscape(targetUserID),
 	)
-	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return time.Time{}, false, err
 	}
