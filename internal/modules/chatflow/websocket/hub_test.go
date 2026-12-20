@@ -126,3 +126,41 @@ func TestHub_BroadcastJSON_MarshalError(t *testing.T) {
 		t.Error("Expected error when marshaling non-serializable payload, got nil")
 	}
 }
+
+func TestHub_StopNoDeadlock(t *testing.T) {
+	logger := zap.NewNop()
+	hub := NewHub(logger)
+	go hub.Run()
+
+	mockClient := &Client{
+		hub:    hub,
+		send:   make(chan []byte, 4),
+		logger: logger,
+	}
+	hub.register <- mockClient
+	time.Sleep(30 * time.Millisecond)
+
+	hub.Stop()
+
+	// Stopping Hub must close client.send so writePump exits cleanly
+	select {
+	case _, ok := <-mockClient.send:
+		if ok {
+			t.Fatal("expected mockClient.send to be closed after Hub.Stop()")
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for mockClient.send to close on Hub.Stop()")
+	}
+
+	// BroadcastJSON after Stop must not deadlock
+	done := make(chan struct{})
+	go func() {
+		_ = hub.BroadcastJSON(map[string]string{"after": "stop"})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("BroadcastJSON deadlocked after Hub.Stop()")
+	}
+}

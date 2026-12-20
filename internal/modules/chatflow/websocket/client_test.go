@@ -192,3 +192,46 @@ func TestIPRateLimiter_Cleanup(t *testing.T) {
 	}
 	rl.mu.Unlock()
 }
+
+func TestWritePump_SeparateJSONFrames(t *testing.T) {
+	logger := zap.NewNop()
+	hub := NewHub(logger)
+	go hub.Run()
+	defer hub.Stop()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ServeWs(hub, logger, nil, w, r)
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"X-Real-IP": []string{"10.0.0.155"}})
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	// Wait for registration
+	time.Sleep(50 * time.Millisecond)
+
+	// Send 3 rapid JSON payloads back-to-back to ensure writePump does not concatenate them into one frame.
+	sent := []string{
+		`{"seq":1,"type":"chat"}`,
+		`{"seq":2,"type":"chat"}`,
+		`{"seq":3,"type":"chat"}`,
+	}
+	for _, msg := range sent {
+		hub.Broadcast <- []byte(msg)
+	}
+
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for i, want := range sent {
+		_, got, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read frame %d failed: %v", i, err)
+		}
+		if string(got) != want {
+			t.Fatalf("frame %d = %q, want %q (frames must not be concatenated)", i, string(got), want)
+		}
+	}
+}

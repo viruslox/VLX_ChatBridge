@@ -1,6 +1,7 @@
 package audiosource
 
 import (
+	"context"
 	"log"
 	"os"
 	"os/exec"
@@ -12,19 +13,37 @@ import (
 	"VLX_ChatBridge/internal/core/module"
 )
 
+const defaultRestartBackoff = 5 * time.Second
+
 type Module struct {
-	config     *config.Config
-	controller module.Controller
-	cmd        *exec.Cmd
-	stopChan   chan struct{}
-	mu         sync.Mutex
+	config         *config.Config
+	controller     module.Controller
+	mu             sync.Mutex
+	running        bool
+	cancel         context.CancelFunc
+	done           chan struct{}
+	buildCmd       func(ctx context.Context, url string) *exec.Cmd
+	restartBackoff time.Duration
 }
 
 func NewModule(cfg *config.Config, ctrl module.Controller) *Module {
 	return &Module{
-		config:     cfg,
-		controller: ctrl,
+		config:         cfg,
+		controller:     ctrl,
+		buildCmd:       defaultFFmpegCommand,
+		restartBackoff: defaultRestartBackoff,
 	}
+}
+
+func defaultFFmpegCommand(ctx context.Context, url string) *exec.Cmd {
+	return exec.CommandContext(ctx, "ffmpeg",
+		"-hide_banner", "-loglevel", "error",
+		"-i", url,
+		"-f", "s16le",  // raw 16-bit little-endian PCM
+		"-ar", "48000", // 48kHz sample rate
+		"-ac", "2",     // 2 channels (stereo)
+		"pipe:1",       // Write to stdout
+	)
 }
 
 func (m *Module) Start() error {
@@ -40,14 +59,20 @@ func (m *Module) Start() error {
 		return nil
 	}
 
-	// A fresh stop channel per start makes the module safe to enable/disable
-	// repeatedly at runtime; the ingest goroutine captures this channel.
 	m.mu.Lock()
-	m.stopChan = make(chan struct{})
-	stop := m.stopChan
+	if m.running {
+		m.mu.Unlock()
+		log.Println("[AudioSource] Module is already running.")
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	m.running = true
+	m.cancel = cancel
+	m.done = done
 	m.mu.Unlock()
 
-	go m.runLoop(stop)
+	go m.runLoop(ctx, done)
 
 	log.Println("[AudioSource] Started successfully.")
 	return nil
@@ -57,18 +82,32 @@ func (m *Module) Name() string {
 	return "AudioSource"
 }
 
-func (m *Module) runLoop(stop <-chan struct{}) {
+func (m *Module) runLoop(ctx context.Context, done chan struct{}) {
+	defer close(done)
+
+	backoff := m.restartBackoff
+	if backoff <= 0 {
+		backoff = defaultRestartBackoff
+	}
+
 	for {
-		select {
-		case <-stop:
+		if ctx.Err() != nil {
 			return
-		default:
 		}
 
-		err := m.run(stop)
+		err := m.run(ctx)
+		if ctx.Err() != nil {
+			return
+		}
 		if err != nil {
-			log.Printf("[AudioSource] FFmpeg error: %v. Restarting in 5s...", err)
-			time.Sleep(5 * time.Second)
+			log.Printf("[AudioSource] FFmpeg error: %v. Restarting in %v...", err, backoff)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		} else {
 			// Normal exit (e.g. stopped)
 			return
@@ -76,19 +115,12 @@ func (m *Module) runLoop(stop <-chan struct{}) {
 	}
 }
 
-func (m *Module) run(stop <-chan struct{}) error {
-	cmd := exec.Command("ffmpeg",
-		"-hide_banner", "-loglevel", "error",
-		"-i", m.config.AudioSource.URL,
-		"-f", "s16le",     // raw 16-bit little-endian PCM
-		"-ar", "48000",    // 48kHz sample rate
-		"-ac", "2",        // 2 channels (stereo)
-		"pipe:1",          // Write to stdout
-	)
-
-	m.mu.Lock()
-	m.cmd = cmd
-	m.mu.Unlock()
+func (m *Module) run(ctx context.Context) error {
+	builder := m.buildCmd
+	if builder == nil {
+		builder = defaultFFmpegCommand
+	}
+	cmd := builder(ctx, m.config.AudioSource.URL)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -103,23 +135,13 @@ func (m *Module) run(stop <-chan struct{}) error {
 		return err
 	}
 
-	// Start a goroutine to wait for the command to finish so we don't create zombies
-	go func() {
-		cmd.Wait()
-	}()
-
 	log.Printf("[AudioSource] Ingesting from %s", m.config.AudioSource.URL)
 
 	buf := make([]byte, 3840) // 20ms of 48kHz stereo 16-bit PCM (48000 * 2 * 2 * 0.02)
+	var readErr error
 	for {
-		// Stop reading if the stop channel is closed
-		select {
-		case <-stop:
-			if cmd != nil && cmd.Process != nil {
-				cmd.Process.Kill()
-			}
-			return nil
-		default:
+		if ctx.Err() != nil {
+			break
 		}
 
 		n, err := stdout.Read(buf)
@@ -129,33 +151,63 @@ func (m *Module) run(stop <-chan struct{}) error {
 			copy(chunk, buf[:n])
 
 			if m.config.AudioSource.Streaming || m.config.AudioSource.Discord {
-				audio.PCMChannel <- audio.StreamData{
+				select {
+				case audio.PCMChannel <- audio.StreamData{
 					ID:           "audio_source",
 					Data:         chunk,
 					RouteSRT:     bool(m.config.AudioSource.Streaming),
 					RouteDiscord: bool(m.config.AudioSource.Discord),
+				}:
+				case <-ctx.Done():
+					readErr = nil
+					goto waitExit
 				}
 			}
 		}
 
 		if err != nil {
-			return err
+			readErr = err
+			break
 		}
 	}
+
+waitExit:
+	// Wait MUST be called only after all reads from StdoutPipe have completed.
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return nil
+	}
+	if readErr != nil {
+		return readErr
+	}
+	return waitErr
 }
 
 func (m *Module) Stop() error {
 	log.Println("[AudioSource] Stopping module...")
 
 	m.mu.Lock()
-	if m.stopChan != nil {
-		close(m.stopChan)
-		m.stopChan = nil
+	if !m.running {
+		m.mu.Unlock()
+		return nil
 	}
-	if m.cmd != nil && m.cmd.Process != nil {
-		m.cmd.Process.Kill()
-	}
+	cancel := m.cancel
+	done := m.done
+	m.running = false
+	m.cancel = nil
+	m.done = nil
 	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			log.Println("[AudioSource] Timed out waiting for ingest loop to exit.")
+		}
+	}
 
 	log.Println("[AudioSource] Stopped successfully.")
 	return nil

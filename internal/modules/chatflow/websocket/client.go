@@ -153,7 +153,10 @@ type Client struct {
 
 func (c *Client) readPump() {
 	defer func() {
-		c.hub.unregister <- c
+		select {
+		case c.hub.unregister <- c:
+		case <-c.hub.stop:
+		}
 		c.conn.Close()
 	}()
 	c.conn.SetReadLimit(maxMessageSize)
@@ -190,18 +193,7 @@ func (c *Client) writePump() {
 				return
 			}
 
-			w, err := c.conn.NextWriter(websocket.TextMessage)
-			if err != nil {
-				return
-			}
-			w.Write(message)
-
-			n := len(c.send)
-			for i := 0; i < n; i++ {
-				w.Write(<-c.send)
-			}
-
-			if err := w.Close(); err != nil {
+			if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
 				return
 			}
 
@@ -253,7 +245,12 @@ func ServeWs(hub *Hub, logger *zap.Logger, allowedOrigins []string, w http.Respo
 		logger: logger,
 	}
 
-	client.hub.register <- client
+	select {
+	case client.hub.register <- client:
+	case <-client.hub.stop:
+		conn.Close()
+		return
+	}
 
 	go client.writePump()
 	go client.readPump()

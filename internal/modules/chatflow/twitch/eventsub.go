@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,14 +27,19 @@ import (
 
 // EventSub constants
 const (
-	EventSubFollow     = "channel.follow"
-	EventSubSubscribe  = "channel.subscribe"
-	EventSubSubGift    = "channel.subscription.gift"
-	EventSubSubMessage = "channel.subscription.message"
+	EventSubFollow        = "channel.follow"
+	EventSubSubscribe     = "channel.subscribe"
+	EventSubSubGift       = "channel.subscription.gift"
+	EventSubSubMessage    = "channel.subscription.message"
 	EventSubCheer         = "channel.cheer"
 	EventSubRaid          = "channel.raid"
 	EventSubStreamOnline  = "stream.online"
 	EventSubStreamOffline = "stream.offline"
+
+	maxEventSubBodyBytes    = 1 << 20 // 1 MiB cap for incoming webhook payloads
+	eventSubMaxTimestampAge = 10 * time.Minute
+	eventSubDedupTTL        = 15 * time.Minute
+	eventSubMaxDedupEntries = 10000
 )
 
 // Client manages Twitch API interactions and EventSub webhooks.
@@ -46,6 +52,9 @@ type Client struct {
 	logger      *zap.Logger
 	announcer   *announcer.Announcer
 	stopChan    chan struct{}
+
+	seenEventMu sync.Mutex
+	seenEvents  map[string]time.Time
 }
 
 // SetAnnouncer attaches the go-live/end announcer (optional).
@@ -417,8 +426,14 @@ func (c *Client) handleSubscriptionResponse(resp *helix.EventSubSubscriptionsRes
 
 // HandleEventSubCallback processes incoming webhooks.
 func (c *Client) HandleEventSubCallback(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxEventSubBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "Payload Too Large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Internal Error", http.StatusInternalServerError)
 		return
 	}
@@ -430,20 +445,70 @@ func (c *Client) HandleEventSubCallback(w http.ResponseWriter, r *http.Request) 
 	}
 
 	messageType := r.Header.Get("Twitch-Eventsub-Message-Type")
+	messageID := r.Header.Get("Twitch-Eventsub-Message-Id")
 
 	switch messageType {
 	case "webhook_callback_verification":
 		c.handleWebhookVerification(w, body)
 
 	case "notification":
+		if c.isDuplicateEventSubMessage(messageID) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+			return
+		}
 		c.handleWebhookNotificationPayload(w, body)
 
 	case "revocation":
+		if c.isDuplicateEventSubMessage(messageID) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+			return
+		}
 		c.handleWebhookRevocation(w, body)
 
 	default:
 		w.WriteHeader(http.StatusOK)
 	}
+}
+
+// isDuplicateEventSubMessage records messageID for eventSubDedupTTL and reports
+// whether it was already processed (preventing duplicate alerts on Twitch retries).
+func (c *Client) isDuplicateEventSubMessage(messageID string) bool {
+	if messageID == "" {
+		return false
+	}
+	now := time.Now()
+	c.seenEventMu.Lock()
+	defer c.seenEventMu.Unlock()
+
+	if c.seenEvents == nil {
+		c.seenEvents = make(map[string]time.Time)
+	}
+	for id, ts := range c.seenEvents {
+		if now.Sub(ts) > eventSubDedupTTL {
+			delete(c.seenEvents, id)
+		}
+	}
+	if _, exists := c.seenEvents[messageID]; exists {
+		return true
+	}
+	if len(c.seenEvents) >= eventSubMaxDedupEntries {
+		// Evict oldest entry to keep memory bounded under heavy traffic.
+		var oldestID string
+		var oldestTime time.Time
+		for id, ts := range c.seenEvents {
+			if oldestID == "" || ts.Before(oldestTime) {
+				oldestID = id
+				oldestTime = ts
+			}
+		}
+		if oldestID != "" {
+			delete(c.seenEvents, oldestID)
+		}
+	}
+	c.seenEvents[messageID] = now
+	return false
 }
 
 func (c *Client) handleWebhookVerification(w http.ResponseWriter, body []byte) {
@@ -484,20 +549,31 @@ func (c *Client) handleWebhookRevocation(w http.ResponseWriter, body []byte) {
 	w.Write([]byte("OK"))
 }
 
-// verifyEventSubSignature validates the HMAC signature.
+// verifyEventSubSignature validates the HMAC signature and Twitch replay window.
 func (c *Client) verifyEventSubSignature(r *http.Request, body []byte) bool {
 	id := r.Header.Get("Twitch-Eventsub-Message-Id")
 	ts := r.Header.Get("Twitch-Eventsub-Message-Timestamp")
 	sig := r.Header.Get("Twitch-Eventsub-Message-Signature")
 
 	prefix := "sha256="
-	if len(sig) < len(prefix) {
+	if id == "" || ts == "" || !strings.HasPrefix(sig, prefix) {
 		return false
 	}
 
+	if c.config == nil || strings.TrimSpace(c.config.Twitch.WebhookSecret) == "" {
+		return false
+	}
+
+	msgTime, err := time.Parse(time.RFC3339Nano, ts)
+	if err != nil {
+		return false
+	}
+	age := time.Since(msgTime)
+	if age > eventSubMaxTimestampAge || age < -eventSubMaxTimestampAge {
+		return false
+	}
 
 	webhookSecret := c.config.Twitch.WebhookSecret
-
 
 	mac := hmac.New(sha256.New, []byte(webhookSecret))
 	mac.Write([]byte(id + ts))

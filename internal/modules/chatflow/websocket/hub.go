@@ -41,6 +41,12 @@ func (h *Hub) Run() {
 	for {
 		select {
 		case <-h.stop:
+			h.mu.Lock()
+			for client := range h.clients {
+				close(client.send)
+				delete(h.clients, client)
+			}
+			h.mu.Unlock()
 			h.logger.Info("WebSocket Hub stopped")
 			return
 		case client := <-h.register:
@@ -87,6 +93,9 @@ func (h *Hub) BroadcastJSON(payload interface{}) error {
 	default:
 	}
 
-	h.Broadcast <- data
+	select {
+	case h.Broadcast <- data:
+	case <-h.stop:
+	}
 	return nil
 }
