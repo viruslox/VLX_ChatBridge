@@ -1,6 +1,7 @@
 package audiobridge
 
 import (
+	"fmt"
 	"log"
 
 	"go.uber.org/zap"
@@ -43,6 +44,8 @@ func (m *Module) Start() error {
 	m.bot = bot.NewBot(m.config.Discord.Token, m.config.Discord.Admins, bool(discordStreaming), m.config.Discord.ExcludedUsers, m.config.Discord.GuildID, m.config.ChatBridgeDIR, abLogger, m.controller, discordOutChan)
 	if err := m.bot.Connect(); err != nil {
 		log.Printf("[AudioBridge] Discord bot connect error: %v", err)
+		m.discordMixer.Stop()
+		return fmt.Errorf("discord bot connect failed: %w", err)
 	}
 
 	log.Println("[AudioBridge] Started successfully.")

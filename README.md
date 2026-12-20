@@ -376,8 +376,10 @@ Commands support `"auto_delete": true` to silently execute commands: ChatBridge 
 - `!lottery` — watch-checked lottery. Broadcaster/mod: `!lottery start [10m]`, `!lottery draw`, `!lottery end`. Users: `!lottery join`. The watch-check spans Twitch and YouTube via a shared presence tracker.
 
 ### Discord commands
-- `vlx.join` — bot joins your voice channel and starts the SRT stream.
-- `vlx.leave` — bot stops streaming and disconnects.
+- `/join` — bot joins your voice channel and starts the SRT stream.
+- `/leave` — bot stops streaming and disconnects.
+- `/reload` — reload chat commands and announcements.
+- `/shutdown` — trigger graceful service shutdown.
 - `/commands` / `/comandi` — list owner-only commands.
 - `/run <command>` — execute a reserved multi-action command from Discord.
 
@@ -411,11 +413,12 @@ Use [Twitch Token Generator](https://twitchtokengenerator.com/) → **Custom Sco
 **Broadcaster account scopes:** `moderator:manage:chat_messages` (**required** for AutoDelete), `moderator:read:followers` (**required** for `!followage`), `channel:read:redemptions`, `channel:manage:broadcast`, `channel:read:subscriptions`, `moderation:read`, `chat:read`, `chat:edit`.
 
 ### Step 3 — Insert tokens (automatic renewal)
+Use a past `expires_at` (`1970-01-01 00:00:00`) so ChatBridge immediately validates and refreshes tokens on first use (never use a far-future year like `2030`, which bypasses automatic refresh after the ~4h Twitch token lifetime):
 ```sql
 INSERT OR REPLACE INTO twitch_credentials (user_id, access_token, refresh_token, expires_at)
-VALUES ('BROADCASTER_NUMERIC_ID', 'BROADCASTER_ACCESS_TOKEN', 'BROADCASTER_REFRESH_TOKEN', '2030-01-01 00:00:00');
+VALUES ('BROADCASTER_NUMERIC_ID', 'BROADCASTER_ACCESS_TOKEN', 'BROADCASTER_REFRESH_TOKEN', '1970-01-01 00:00:00');
 INSERT OR REPLACE INTO twitch_credentials (user_id, access_token, refresh_token, expires_at)
-VALUES ('BOT_NUMERIC_ID', 'BOT_ACCESS_TOKEN', 'BOT_REFRESH_TOKEN', '2030-01-01 00:00:00');
+VALUES ('BOT_NUMERIC_ID', 'BOT_ACCESS_TOKEN', 'BOT_REFRESH_TOKEN', '1970-01-01 00:00:00');
 ```
 Ensure `bot_id: "BOT_NUMERIC_ID"` is set in `chatbridge.settings`. From then on ChatBridge renews tokens silently.
 

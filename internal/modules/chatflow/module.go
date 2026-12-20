@@ -5,6 +5,7 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -120,7 +121,27 @@ func (m *Module) Start() error {
 			baseDir = "."
 		}
 		staticPath := filepath.Join(baseDir, "static")
-		m.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticPath))))
+		fs := http.FileServer(http.Dir(staticPath))
+		m.mux.Handle("/static/", http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Block directory listings and sensitive command/config files (e.g. static/chat/owner/*.json
+			// containing Basic Auth headers for internal VLX APIs, or owner_lottery.txt).
+			cleanRel := filepath.Clean("/" + r.URL.Path)
+			lowerRel := strings.ToLower(cleanRel)
+			if strings.HasSuffix(lowerRel, ".json") ||
+				strings.HasSuffix(lowerRel, "owner_lottery.txt") ||
+				strings.HasPrefix(lowerRel, "/chat/owner/") ||
+				lowerRel == "/chat/owner" {
+				http.NotFound(w, r)
+				return
+			}
+			fullPath := filepath.Join(staticPath, filepath.FromSlash(cleanRel))
+			info, err := os.Stat(fullPath)
+			if err != nil || info.IsDir() {
+				http.NotFound(w, r)
+				return
+			}
+			fs.ServeHTTP(w, r)
+		})))
 	})
 
 	// Build resources into locals; publish them (and mark started) atomically at
@@ -271,17 +292,20 @@ func (m *Module) TriggerTestAlert() {
 	htmlEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.HTML)
 	if started && hub != nil && htmlEnabled {
 		hub.BroadcastJSON(map[string]interface{}{
-			"type":      "channel.follow",
+			"type":      "twitch_follow",
 			"user_name": "TestAlert",
 		})
+	}
+	streamingEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.Streaming)
+	discordEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.Discord)
+	if !streamingEnabled && !discordEnabled {
+		return
 	}
 	go func() {
 		baseDir := m.config.ChatBridgeDIR
 		if baseDir == "" {
 			baseDir = "."
 		}
-		streamingEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.Streaming)
-		discordEnabled := bool(m.config.Overlay.Enable) && bool(m.config.Overlay.Alerts.Discord)
 		fullPath := filepath.Join(baseDir, "static", "alerts", "alert.mp3")
 		if err := audio.DecodeMediaToPCM("test_alert", fullPath, streamingEnabled, discordEnabled, m.config.Overlay.Alerts.Volume); err != nil {
 			log.Printf("[ChatFlow] Error decoding alert: %v", err)

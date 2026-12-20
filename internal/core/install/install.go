@@ -73,8 +73,8 @@ func copyFile(src, dst string, mode os.FileMode) error {
 
 func installStaticAssets(parentDir, exeDir, destStaticDir string) {
 	candidates := []string{
-		filepath.Join(parentDir, "static"),
 		filepath.Join(exeDir, "static"),
+		filepath.Join(parentDir, "static"),
 		"static",
 	}
 	var srcStatic string

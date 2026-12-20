@@ -34,6 +34,11 @@ const (
 	DefaultPollingInterval = 5
 )
 
+// reinitMinInterval caps offline Search.List polling (100 YouTube Data API v3
+// quota units per call) so an idle offline service stays well under the 10,000
+// units/day default quota (96 calls/day = 9,600 max, or ~7,200 at 20m).
+var reinitMinInterval = 15 * time.Minute
+
 type Client struct {
 	config          *config.Config
 	service         *youtube.Service
@@ -44,6 +49,8 @@ type Client struct {
 	db              *database.DB
 	cmdMu           sync.RWMutex
 	commands        twitch.AudioCommandsMap
+	lastUsage       map[string]time.Time
+	cooldown        time.Duration
 	logger          *zap.Logger
 	limiter         *rate.Limiter // Rate Limiter
 	stopChan        chan struct{}
@@ -112,6 +119,8 @@ func NewClient(cfg *config.Config, hub *websocket.Hub, db *database.DB, commands
 		hub:             hub,
 		db:              db,
 		commands:        commands,
+		lastUsage:       make(map[string]time.Time),
+		cooldown:        5 * time.Second,
 		logger:          logger,
 		limiter:         limiter,
 		stopChan:        make(chan struct{}),
@@ -299,10 +308,11 @@ func (c *Client) startPolling() {
 // then restarts polling. This lets YouTube re-announce a subsequent go-live in
 // the same process lifetime.
 func (c *Client) reinitLoop() {
-	// Re-detection cadence: reuse the polling interval but never hammer the API.
+	// Re-detection cadence: Search.List costs 100 YouTube API quota units/call,
+	// so keep offline polling at >= reinitMinInterval to avoid exhausting daily quota.
 	interval := c.pollingInterval
-	if interval < 15*time.Second {
-		interval = 15 * time.Second
+	if interval < reinitMinInterval {
+		interval = reinitMinInterval
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -461,6 +471,8 @@ func (c *Client) handleCommand(message string, author *youtube.LiveChatMessageAu
 		hasPerm = author.IsChatModerator || author.IsChatOwner
 	case twitch.PermissionSubscriber:
 		hasPerm = author.IsChatSponsor || author.IsChatModerator || author.IsChatOwner
+	case twitch.PermissionOwner:
+		hasPerm = author.IsChatOwner
 	}
 
 	if !hasPerm {
@@ -472,6 +484,21 @@ func (c *Client) handleCommand(message string, author *youtube.LiveChatMessageAu
 		return
 	}
 
+	// Enforce per-command cooldown when configured to prevent FFmpeg process flooding
+	if c.cooldown > 0 {
+		c.cmdMu.Lock()
+		if c.lastUsage == nil {
+			c.lastUsage = make(map[string]time.Time)
+		}
+		if last, ok := c.lastUsage[commandName]; ok && time.Since(last) < c.cooldown {
+			c.cmdMu.Unlock()
+			c.logger.Info("YouTube command on cooldown", zap.String("command", commandName), zap.String("user", author.DisplayName))
+			return
+		}
+		c.lastUsage[commandName] = time.Now()
+		c.cmdMu.Unlock()
+	}
+
 	c.logger.Info("YouTube Command Triggered", zap.String("command", commandName), zap.String("user", author.DisplayName))
 
 	if cmdData.MediaType == "multi_action" {
@@ -480,11 +507,12 @@ func (c *Client) handleCommand(message string, author *youtube.LiveChatMessageAu
 	}
 
 	payload := twitch.ChatAlertPayload{
-		Type:          "sound_command",
-		Filename:      cmdData.Filename,
-		MediaType:     cmdData.MediaType,
-		Command:       "!" + commandName,
-		IsBroadcaster: author.IsChatOwner,
+		Type:           "sound_command",
+		Filename:       cmdData.Filename,
+		MediaType:      cmdData.MediaType,
+		Command:        "!" + commandName,
+		IsBroadcaster:  author.IsChatOwner,
+		IsOwnerCommand: cmdData.IsBroadcasterOnly,
 	}
 
 

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 
@@ -70,12 +71,17 @@ func finalizeInstallation(etcDir, baseDir, systemdDir, chosenUser string, fronte
 		log.Printf("Warning: Failed to initialize database: %v", err)
 	}
 
-	// Update chatbridge_USER and database.path in settings only if unset or still at default
+	// Update chatbridge_USER, chatbridge_DIR, and database.path in settings only if unset or still at default
 	settingsPath := filepath.Join(etcDir, "chatbridge.settings")
 	if err := updateSettingIfDefault(settingsPath, "chatbridge_USER", chosenUser, "chatbridge"); err != nil {
 		log.Printf("Warning: Failed to update chatbridge_USER in %s: %v", settingsPath, err)
 	} else {
 		fmt.Printf("Ensured chatbridge_USER in %s\n", settingsPath)
+	}
+	if err := updateSettingIfDefault(settingsPath, "chatbridge_DIR", baseDir, "/opt/VLX_ChatBridge"); err != nil {
+		log.Printf("Warning: Failed to update chatbridge_DIR in %s: %v", settingsPath, err)
+	} else {
+		fmt.Printf("Ensured chatbridge_DIR in %s\n", settingsPath)
 	}
 
 	dbPath := filepath.Join(varDir, "chatbridge.db")
@@ -154,9 +160,19 @@ func finalizeInstallation(etcDir, baseDir, systemdDir, chosenUser string, fronte
 	}
 }
 
+func resolvePrimaryGroup(username string) string {
+	if u, err := user.Lookup(username); err == nil && u.Gid != "" {
+		if g, gErr := user.LookupGroupId(u.Gid); gErr == nil && g.Name != "" {
+			return g.Name
+		}
+	}
+	return username
+}
+
 // GenerateSystemdUnit renders the hardened systemd unit file for the main VLX_ChatBridge daemon.
 // Note: MemoryDenyWriteExecute is intentionally omitted to avoid breaking CGO libdave.so or FFmpeg subprocesses.
 func GenerateSystemdUnit(baseDir, settingsPath, chosenUser string) string {
+	chosenGroup := resolvePrimaryGroup(chosenUser)
 	return fmt.Sprintf(`[Unit]
 Description=VLX ChatBridge Daemon
 After=network-online.target
@@ -199,11 +215,12 @@ SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target
-`, chosenUser, chosenUser, baseDir, baseDir, settingsPath, baseDir, baseDir)
+`, chosenUser, chosenGroup, baseDir, baseDir, settingsPath, baseDir, baseDir)
 }
 
 // GenerateFrontendSystemdUnit renders the hardened systemd unit file for VLX_ChatBridge_frontend.
 func GenerateFrontendSystemdUnit(baseDir, frontendSettingsPath, chosenUser string) string {
+	chosenGroup := resolvePrimaryGroup(chosenUser)
 	return fmt.Sprintf(`[Unit]
 Description=VLX ChatBridge Web Control Panel
 After=network-online.target chatbridge.service
@@ -246,7 +263,7 @@ SystemCallFilter=~@privileged @resources
 
 [Install]
 WantedBy=multi-user.target
-`, chosenUser, chosenUser, baseDir, baseDir, frontendSettingsPath)
+`, chosenUser, chosenGroup, baseDir, baseDir, frontendSettingsPath)
 }
 
 // SyncSystemdUnitFile compares content against unitPath and atomically writes

@@ -83,8 +83,11 @@ function playAudio(src) {
     const source = audioCtx.createMediaElementSource(audio);
     source.connect(compressor);
 
+    let cleaned = false;
     const cleanup = () => {
-        source.disconnect();
+        if (cleaned) return;
+        cleaned = true;
+        try { source.disconnect(); } catch (_) {}
         audio.remove();
         isPlaying = false;
         processQueue();
@@ -121,7 +124,10 @@ function playVideo(src) {
 
     document.body.appendChild(video);
 
+    let cleaned = false;
     const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
         video.remove();
         isPlaying = false;
         processQueue();

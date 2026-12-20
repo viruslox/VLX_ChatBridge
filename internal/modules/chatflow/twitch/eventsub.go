@@ -235,8 +235,11 @@ func (c *Client) StartMonitoring(channelLogins []string) error {
 	}
 
 	usersResp, err := c.helix.GetUsers(&helix.UsersParams{Logins: channelLogins})
-	if err != nil || usersResp.StatusCode != http.StatusOK {
+	if err != nil {
 		return fmt.Errorf("failed to resolve users: %w", err)
+	}
+	if usersResp.StatusCode != http.StatusOK {
+		return fmt.Errorf("failed to resolve users: twitch API status %d (%s)", usersResp.StatusCode, usersResp.ErrorMessage)
 	}
 
 	if len(usersResp.Data.Users) == 0 {
@@ -254,7 +257,7 @@ func (c *Client) StartMonitoring(channelLogins []string) error {
 		activeSubs = make(map[string]map[string]bool)
 	}
 
-	callbackURL := c.selfBaseURL + "/webhooks/twitch"
+	callbackURL := strings.TrimRight(c.selfBaseURL, "/") + "/webhooks/twitch"
 
 	var wg sync.WaitGroup
 	for _, user := range usersResp.Data.Users {
@@ -290,6 +293,8 @@ func (c *Client) subscribeToEvent(userID, eventType, version, callbackURL string
 	}
 
 	if err := c.saveSubscriptionToDB(userID, eventType, newSub); err != nil {
+		c.logger.Error("Failed to persist EventSub subscription to DB", zap.String("type", eventType), zap.Error(err))
+	} else {
 		c.logger.Info("Synced subscription to DB", zap.String("type", eventType))
 	}
 }
@@ -307,6 +312,8 @@ func (c *Client) subscribeToRaidEvent(userID, callbackURL string, isActive bool)
 	}
 
 	if err := c.saveSubscriptionToDB(userID, EventSubRaid, newSub); err != nil {
+		c.logger.Error("Failed to persist raid EventSub subscription to DB", zap.Error(err))
+	} else {
 		c.logger.Info("Synced raid subscription to DB")
 	}
 }
@@ -513,9 +520,18 @@ func (c *Client) isDuplicateEventSubMessage(messageID string) bool {
 
 func (c *Client) handleWebhookVerification(w http.ResponseWriter, body []byte) {
 	var verification struct {
-		Challenge string `json:"challenge"`
+		Challenge    string `json:"challenge"`
+		Subscription struct {
+			ID string `json:"id"`
+		} `json:"subscription"`
 	}
 	if err := json.Unmarshal(body, &verification); err == nil {
+		if verification.Subscription.ID != "" && c.db != nil {
+			if err := c.db.UpdateSubscriptionStatus(verification.Subscription.ID, "enabled"); err != nil {
+				c.logger.Warn("Failed to mark verified subscription enabled in DB",
+					zap.String("id", verification.Subscription.ID), zap.Error(err))
+			}
+		}
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(verification.Challenge))
 	} else {

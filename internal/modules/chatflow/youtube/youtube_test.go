@@ -303,3 +303,59 @@ func TestProcessMessages_NilSafe(t *testing.T) {
 		t.Fatalf("expected 2 safe broadcasts (superchat + supersticker), got %d", len(hub.Broadcast))
 	}
 }
+
+func TestHandleCommand_OwnerAndCooldown(t *testing.T) {
+	logger := zap.NewNop()
+	hub := websocket.NewHub(logger)
+	hub.Broadcast = make(chan []byte, 4)
+
+	cfg := &config.Config{}
+	cfg.Overlay.Enable = true
+	cfg.Overlay.Chat.HTML = true
+
+	client := &Client{
+		config:   cfg,
+		hub:      hub,
+		logger:   logger,
+		cooldown: 5 * time.Second,
+		commands: twitch.AudioCommandsMap{
+			"secret": {
+				Filename:          "owner/secret.mp3",
+				MediaType:         "audio",
+				Permission:        twitch.PermissionOwner,
+				IsBroadcasterOnly: true,
+			},
+		},
+	}
+
+	// Non-owner must be blocked
+	client.handleCommand("!secret", &youtube.LiveChatMessageAuthorDetails{IsChatModerator: true})
+	select {
+	case msg := <-hub.Broadcast:
+		t.Fatalf("expected non-owner to be blocked, got %s", string(msg))
+	default:
+	}
+
+	// Channel owner succeeds and sets IsOwnerCommand=true
+	client.handleCommand("!secret", &youtube.LiveChatMessageAuthorDetails{IsChatOwner: true})
+	select {
+	case msg := <-hub.Broadcast:
+		var payload map[string]interface{}
+		if err := json.Unmarshal(msg, &payload); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if payload["is_owner_command"] != true {
+			t.Errorf("expected is_owner_command=true, got %v", payload["is_owner_command"])
+		}
+	default:
+		t.Fatal("expected owner command broadcast")
+	}
+
+	// Immediate second invocation hits cooldown
+	client.handleCommand("!secret", &youtube.LiveChatMessageAuthorDetails{IsChatOwner: true})
+	select {
+	case msg := <-hub.Broadcast:
+		t.Fatalf("expected second rapid call to be blocked by cooldown, got %s", string(msg))
+	default:
+	}
+}

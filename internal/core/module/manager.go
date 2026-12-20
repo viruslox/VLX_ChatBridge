@@ -103,6 +103,9 @@ func (m *Manager) StartModule(name string) error {
 	if !exists {
 		return fmt.Errorf("module %s not found", name)
 	}
+	if st, ok := m.states[name]; ok && st.running {
+		return nil
+	}
 
 	log.Printf("Starting module: %s...", name)
 	if err := mod.Start(); err != nil {

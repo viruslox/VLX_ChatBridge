@@ -96,7 +96,7 @@ function processQueue() {
             break;
 
         case 'twitch_subscribe':
-            config.title = `New Tier ${data.tier.charAt(0)} Sub!`;
+            config.title = `New Tier ${(data.tier || '1').charAt(0)} Sub!`;
             config.detail = data.user_name;
             config.image = `${basePath}/static/alerts/sub.mp4`;
             break;
@@ -111,7 +111,7 @@ function processQueue() {
 
         case 'twitch_gift_sub':
             config.detail = data.is_anonymous ? "An Anonymous Gifter" : data.gifter_name;
-            config.title = `Gifted ${data.total_gifts} Tier ${data.tier.charAt(0)} Sub(s)!`;
+            config.title = `Gifted ${data.total_gifts} Tier ${(data.tier || '1').charAt(0)} Sub(s)!`;
             config.image = `${basePath}/static/alerts/sub.mp4`;
             config.duration = 8000;
             break;

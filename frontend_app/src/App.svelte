@@ -84,10 +84,10 @@
     return typeof v === "number" ? v : fallback;
   }
 
-  async function refresh() {
+  async function refresh(clearError = false) {
     try {
       status = await getStatus();
-      error = "";
+      if (clearError) error = "";
     } catch (e) {
       error = e.message || String(e);
     }

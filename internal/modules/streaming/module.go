@@ -27,6 +27,11 @@ func NewModule(cfg *config.Config, ctrl module.Controller) *Module {
 func (m *Module) Start() error {
 	log.Println("[Streaming] Starting module...")
 
+	if !bool(m.config.Streaming.Enable) {
+		log.Println("[Streaming] Streaming is disabled in config; leaving SRT mixer dormant.")
+		return nil
+	}
+
 	srtOutChan := make(chan []byte, 1024)
 
 	mixer := audio.NewMixer("SRT", m.config.Streaming.Volume, true, audio.SRTChannel, srtOutChan)

@@ -1,38 +1,33 @@
 package bot
 
 import (
+	"bytes"
+	"encoding/binary"
 	"log"
+	"sync"
 
 	"VLX_ChatBridge/internal/core/audio"
 	"github.com/disgoorg/disgo/voice"
 	"github.com/disgoorg/snowflake/v2"
 	"gopkg.in/hraban/opus.v2"
-	"encoding/binary"
-	"bytes"
 )
 
 type DiscordOpusReceiver struct {
-	decoder *opus.Decoder
+	mu                     sync.Mutex
+	decoders               map[snowflake.ID]*opus.Decoder
 	configDiscordStreaming bool
-	excludedUsers map[string]struct{}
+	excludedUsers          map[string]struct{}
 }
 
 func NewDiscordOpusReceiver(discordStreamingEnabled bool, excludedUsersList []string) *DiscordOpusReceiver {
-	// Discord sends 48kHz, 2 channels
-	decoder, err := opus.NewDecoder(48000, 2)
 	excludedMap := make(map[string]struct{})
 	for _, id := range excludedUsersList {
 		excludedMap[id] = struct{}{}
 	}
-
-	if err != nil {
-		log.Printf("[AudioBridge] Failed to create Opus decoder: %v", err)
-		return &DiscordOpusReceiver{configDiscordStreaming: discordStreamingEnabled, excludedUsers: excludedMap}
-	}
 	return &DiscordOpusReceiver{
-		decoder: decoder,
+		decoders:               make(map[snowflake.ID]*opus.Decoder),
 		configDiscordStreaming: discordStreamingEnabled,
-		excludedUsers: excludedMap,
+		excludedUsers:          excludedMap,
 	}
 }
 
@@ -45,16 +40,24 @@ func (r *DiscordOpusReceiver) ReceiveOpusFrame(userID snowflake.ID, packet *voic
 		return nil
 	}
 
-	if r.decoder == nil {
-		return nil
-	}
-
 	// Opus packets from Discord are typically 20ms at 48kHz stereo = 960 samples per channel = 1920 samples total.
-	// 1920 int16 samples * 2 bytes/sample = 3840 bytes.
-	// Allocate a slice large enough.
 	pcm := make([]int16, 1920)
 
-	n, err := r.decoder.Decode(packet.Opus, pcm)
+	// Opus decoders are stateful per stream and not thread-safe: maintain one decoder per user under r.mu.
+	r.mu.Lock()
+	dec, ok := r.decoders[userID]
+	if !ok {
+		var err error
+		dec, err = opus.NewDecoder(48000, 2)
+		if err != nil {
+			r.mu.Unlock()
+			log.Printf("[AudioBridge] Failed to create Opus decoder for user %s: %v", userID, err)
+			return err
+		}
+		r.decoders[userID] = dec
+	}
+	n, err := dec.Decode(packet.Opus, pcm)
+	r.mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -64,7 +67,6 @@ func (r *DiscordOpusReceiver) ReceiveOpusFrame(userID snowflake.ID, packet *voic
 
 	// Convert int16 PCM to byte slice (little endian)
 	buf := new(bytes.Buffer)
-	// We can use binary.Write
 	err = binary.Write(buf, binary.LittleEndian, pcm[:totalSamples])
 	if err != nil {
 		return err
@@ -81,11 +83,15 @@ func (r *DiscordOpusReceiver) ReceiveOpusFrame(userID snowflake.ID, packet *voic
 }
 
 func (r *DiscordOpusReceiver) CleanupUser(userID snowflake.ID) {
-	// No user specific state right now.
+	r.mu.Lock()
+	delete(r.decoders, userID)
+	r.mu.Unlock()
 }
 
 func (r *DiscordOpusReceiver) Close() {
-	// Cleanup if necessary
+	r.mu.Lock()
+	clear(r.decoders)
+	r.mu.Unlock()
 }
 
 type DiscordPCMSender struct {

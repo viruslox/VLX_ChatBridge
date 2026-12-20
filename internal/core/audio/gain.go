@@ -3,10 +3,14 @@ package audio
 import "encoding/binary"
 
 // ApplyGain scales a 16-bit little-endian PCM buffer in-place by volumePercent.
-// volumePercent <= 0 or == 100 is treated as unity gain (no-op), so an unset
-// config value never silently mutes a source.
+// volumePercent == 0 mutes the buffer (zeros all samples). Negative values or
+// 100 are treated as unity gain (no-op).
 func ApplyGain(buf []byte, volumePercent int) {
-	if volumePercent <= 0 || volumePercent == 100 {
+	if volumePercent == 0 {
+		clear(buf)
+		return
+	}
+	if volumePercent < 0 || volumePercent == 100 {
 		return
 	}
 	mult := float64(volumePercent) / 100.0

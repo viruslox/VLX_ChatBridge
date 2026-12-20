@@ -3,6 +3,7 @@ package install
 import (
 	"bufio"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -441,7 +442,7 @@ func RunDeploy(opts DeployOptions) error {
 	fmt.Println("====================================================")
 
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run ./deploy)")
+		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run /path/to/VLX_ChatBridge/deploy)")
 	}
 
 	isUpdate, existingUser := DetectInstallMode(opts.BaseDir, opts.SystemdDir)
@@ -574,7 +575,10 @@ func RunDeploy(opts DeployOptions) error {
 
 	fmt.Println("\n--- Post-Deploy Verification ---")
 	postFindings := RunDoctor(opts, chosenUser, true)
-	printFindings(postFindings)
+	postErrors, _ := printFindings(postFindings)
+	if postErrors > 0 {
+		return fmt.Errorf("post-deploy verification found %d error(s)", postErrors)
+	}
 
 	if opts.NoStart {
 		fmt.Println("\nSkipping service start (--no-start).")
@@ -603,12 +607,14 @@ func RunDeploy(opts DeployOptions) error {
 			bind := cfg.ControlAPI.BindAddr
 			if bind == "" || bind == "0.0.0.0" {
 				bind = "127.0.0.1"
+			} else if bind == "::" {
+				bind = "::1"
 			}
 			port := cfg.ControlAPI.Port
 			if port == "" {
 				port = "8760"
 			}
-			healthURL = fmt.Sprintf("http://%s:%s/health", bind, port)
+			healthURL = fmt.Sprintf("http://%s/health", net.JoinHostPort(bind, port))
 		}
 		if err := startAndVerifyServices(toStart, healthURL); err != nil {
 			return err

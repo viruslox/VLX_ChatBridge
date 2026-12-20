@@ -66,21 +66,49 @@ func NewConnection(cfg config.DatabaseConfig, logger *zap.Logger) (*DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open DB connection: %w", err)
 	}
+	sqlDB.SetMaxOpenConns(1)
 
 	if err = sqlDB.Ping(); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("failed to ping DB: %w", err)
 	}
 
-	if _, err := sqlDB.Exec(`
+	if dbDriverName == "sqlite3" {
+		_, _ = sqlDB.Exec(`PRAGMA busy_timeout = 5000;`)
+		if dsn != "file::memory:?cache=shared" && dsn != ":memory:" {
+			_, _ = sqlDB.Exec(`PRAGMA journal_mode = WAL;`)
+		}
+	}
+
+	schema := `
 		CREATE TABLE IF NOT EXISTS announce_log (
 			platform TEXT NOT NULL,
 			stream_id TEXT NOT NULL,
 			announced_at DATETIME NOT NULL,
 			PRIMARY KEY (platform, stream_id)
-		);`); err != nil {
+		);
+		CREATE TABLE IF NOT EXISTS twitch_credentials (
+			user_id TEXT PRIMARY KEY,
+			access_token TEXT NOT NULL,
+			refresh_token TEXT NOT NULL,
+			expires_at DATETIME NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS twitch_subscriptions (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL,
+			event_type TEXT NOT NULL,
+			status TEXT NOT NULL,
+			created_at DATETIME NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS youtube_state (
+			channel_id TEXT PRIMARY KEY,
+			live_chat_id TEXT,
+			next_page_token TEXT,
+			updated_at DATETIME NOT NULL
+		);`
+	if _, err := sqlDB.Exec(schema); err != nil {
 		sqlDB.Close()
-		return nil, fmt.Errorf("failed to ensure announce_log table: %w", err)
+		return nil, fmt.Errorf("failed to ensure database tables: %w", err)
 	}
 
 	logger.Info("Database connection established")
@@ -118,8 +146,19 @@ func (db *DB) CreateSubscription(sub *TwitchSubscription) error {
 	query := `
 		INSERT INTO twitch_subscriptions (id, user_id, event_type, status, created_at)
 		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET
+			user_id = excluded.user_id,
+			event_type = excluded.event_type,
+			status = excluded.status,
+			created_at = excluded.created_at
 	`
 	_, err := db.sql.Exec(query, sub.ID, sub.UserID, sub.EventType, sub.Status, sub.CreatedAt)
+	return err
+}
+
+func (db *DB) UpdateSubscriptionStatus(subscriptionID, status string) error {
+	query := `UPDATE twitch_subscriptions SET status = ? WHERE id = ?`
+	_, err := db.sql.Exec(query, status, subscriptionID)
 	return err
 }
 

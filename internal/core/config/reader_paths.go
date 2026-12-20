@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -36,7 +37,7 @@ func LoadFlags(configPath string, paths map[string][]string) (map[string]bool, e
 		if err != nil {
 			continue
 		}
-		result[key] = leaf.Value == "yes"
+		result[key] = strings.EqualFold(strings.TrimSpace(leaf.Value), "yes")
 	}
 	return result, nil
 }

@@ -94,9 +94,10 @@ func ExecuteMultiActionsSync(actions []ActionPayload, commandName string, isBroa
 			action["type"] = "ipc_control"
 
 			if broadcastOverlay != nil {
+				// hub.BroadcastJSON already pushes the serialized payload onto
+				// events.ControlBroadcastChan; avoid dispatching a duplicate copy.
 				broadcastOverlay(action)
-			}
-			if outData, err := json.Marshal(action); err == nil {
+			} else if outData, err := json.Marshal(action); err == nil {
 				select {
 				case events.ControlBroadcastChan <- outData:
 				default:
@@ -417,19 +418,23 @@ func ScanAnnouncements(baseDir string, logger *zap.Logger) (AnnouncementsMap, er
 	return announcements, nil
 }
 
-// ScanAudioCommands recursively scans command folders to build the command map.
+// ScanAudioCommands recursively scans command folders in deterministic
+// priority order (owner > vips > subscribers > everyone) to build the command map.
 func ScanAudioCommands(baseDir string, logger *zap.Logger) (AudioCommandsMap, error) {
 	commands := make(AudioCommandsMap)
 
-	folders := map[string]string{
-		"everyone":    PermissionEveryone,
-		"subscribers": PermissionSubscriber,
-		"vips":        PermissionVIP,
-		"owner":       PermissionOwner,
+	folders := []struct {
+		name       string
+		permission string
+	}{
+		{"owner", PermissionOwner},
+		{"vips", PermissionVIP},
+		{"subscribers", PermissionSubscriber},
+		{"everyone", PermissionEveryone},
 	}
 
-	for folderName, permission := range folders {
-		scanCommandFolder(baseDir, folderName, permission, commands, logger)
+	for _, f := range folders {
+		scanCommandFolder(baseDir, f.name, f.permission, commands, logger)
 	}
 
 	return commands, nil
@@ -465,6 +470,9 @@ func (c *ChatClient) startAnnouncementTimers() {
 						}
 
 						channelToJoin := c.config.Twitch.Chat.ChannelToJoin
+						if channelToJoin == "" {
+							channelToJoin = c.config.Twitch.ChannelName
+						}
 
 						c.client.Say(channelToJoin, latestAnn.Content)
 						c.logger.Info("Sent automatic announcement", zap.String("command", latestAnn.CommandName))
@@ -477,6 +485,9 @@ func (c *ChatClient) startAnnouncementTimers() {
 }
 
 func (c *ChatClient) getValidToken(userID string) (string, error) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+
 	creds, err := c.db.GetTwitchCredentials(userID)
 	if err != nil {
 		return "", fmt.Errorf("credentials not found for user %s: %v", userID, err)
@@ -528,7 +539,9 @@ func (c *ChatClient) getValidToken(userID string) (string, error) {
 	creds.ExpiresAt = time.Now().Add(time.Duration(result.ExpiresIn) * time.Second)
 
 	// Save back to DB
-	c.db.UpsertTwitchCredentials(creds)
+	if err := c.db.UpsertTwitchCredentials(creds); err != nil {
+		c.logger.Error("Failed to persist refreshed Twitch credentials", zap.String("user_id", userID), zap.Error(err))
+	}
 
 	return creds.AccessToken, nil
 }
@@ -557,18 +570,22 @@ func (c *ChatClient) Start() {
 	botUsername := c.config.Twitch.Chat.BotUsername
 	botOAuthToken := c.config.Twitch.Chat.BotToken
 	channelToJoin := c.config.Twitch.Chat.ChannelToJoin
-
-	if c.config.Twitch.Chat.BotID != "" {
-		dbToken, err := c.getValidToken(c.config.Twitch.Chat.BotID)
-		if err == nil && dbToken != "" {
-			botOAuthToken = "oauth:" + dbToken
-			c.logger.Info("Using dynamically refreshed database token for IRC bot")
-		} else {
-			c.logger.Warn("Failed to get bot token from DB, falling back to static config token", zap.Error(err))
-		}
+	if channelToJoin == "" {
+		channelToJoin = c.config.Twitch.ChannelName
 	}
 
-	c.client = twitch.NewClient(botUsername, botOAuthToken)
+	resolveBotToken := func() string {
+		if c.config.Twitch.Chat.BotID != "" {
+			dbToken, err := c.getValidToken(c.config.Twitch.Chat.BotID)
+			if err == nil && dbToken != "" {
+				return "oauth:" + dbToken
+			}
+			c.logger.Warn("Failed to get bot token from DB, falling back to static config token", zap.Error(err))
+		}
+		return botOAuthToken
+	}
+
+	c.client = twitch.NewClient(botUsername, resolveBotToken())
 	// Force port 443 (SSL)
 	c.client.IrcAddress = "irc.chat.twitch.tv:443"
 
@@ -594,13 +611,19 @@ func (c *ChatClient) Start() {
 
 			if err := c.client.Connect(); err != nil {
 				c.logger.Error("IRC Connection failed. Retrying in 10s...", zap.Error(err))
-				timer.Reset(10 * time.Second)
-				select {
-				case <-c.quit:
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
+			} else {
+				c.logger.Warn("IRC connection closed cleanly; reconnecting in 10s...")
+			}
+			// Refresh OAuth token before next reconnect attempt so expired tokens recover automatically
+			if refreshed := resolveBotToken(); refreshed != "" {
+				c.client.SetIRCToken(refreshed)
+			}
+			timer.Reset(10 * time.Second)
+			select {
+			case <-c.quit:
+				timer.Stop()
+				return
+			case <-timer.C:
 			}
 		}
 	}()
@@ -735,6 +758,10 @@ func (c *ChatClient) handleSceneCommand(message twitch.PrivateMessage) {
 	}
 
 	sceneName := strings.TrimSpace(parts[1])
+	if sceneName == "" || strings.ContainsAny(sceneName, `/\`) || strings.Contains(sceneName, "..") {
+		c.logger.Warn("Rejected unsafe scene name", zap.String("scene", sceneName), zap.String("user", message.User.Name))
+		return
+	}
 
 	payload := map[string]interface{}{
 		"type":       "scene_change",
@@ -753,9 +780,14 @@ func (c *ChatClient) handleSceneCommand(message twitch.PrivateMessage) {
 	discordEnabled := scenesMasterEnabled && bool(c.config.Overlay.Scenes.Discord)
 
 	if streamingEnabled || discordEnabled {
+		chatDir := filepath.Clean(filepath.Join(c.config.ChatBridgeDIR, "static", "chat"))
 		extensions := []string{".mp3", ".wav", ".mp4", ".webm"}
 		for _, ext := range extensions {
-			filePath := filepath.Join(c.config.ChatBridgeDIR, "static", "chat", sceneName+ext)
+			filePath := filepath.Clean(filepath.Join(chatDir, filepath.Base(sceneName)+ext))
+			rel, relErr := filepath.Rel(chatDir, filePath)
+			if relErr != nil || strings.HasPrefix(rel, "..") {
+				continue
+			}
 			if _, err := os.Stat(filePath); err == nil {
 				go audio.PlayAlert("scene_change_"+sceneName, filePath, streamingEnabled, discordEnabled, c.config.Overlay.Scenes.Volume)
 				break
@@ -970,18 +1002,19 @@ func (c *ChatClient) formatCommandList() string {
 
 // hasPermission checks Twitch badges against required level
 func (c *ChatClient) hasPermission(user twitch.User, requiredLevel string) bool {
-	// Broadcasters and Mods have all permissions
+	// Broadcasters always have full permissions
 	if _, ok := user.Badges["broadcaster"]; ok {
 		return true
+	}
+	// Owner-only commands strictly require the broadcaster badge (not moderators)
+	if requiredLevel == PermissionOwner {
+		return false
 	}
 	if _, ok := user.Badges["moderator"]; ok {
 		return true
 	}
 
 	switch requiredLevel {
-	case PermissionOwner:
-		_, isBroadcaster := user.Badges["broadcaster"]
-		return isBroadcaster
 	case PermissionEveryone:
 		return true
 	case PermissionSubscriber:

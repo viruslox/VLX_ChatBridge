@@ -62,7 +62,10 @@ function playAudio(src) {
 
     document.body.appendChild(audio);
 
+    let cleaned = false;
     const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
         audio.remove();
         isPlaying = false;
         processQueue();
@@ -99,7 +102,10 @@ function playVideo(src) {
 
     document.body.appendChild(video);
 
+    let cleaned = false;
     const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
         video.remove();
         isPlaying = false;
         processQueue();

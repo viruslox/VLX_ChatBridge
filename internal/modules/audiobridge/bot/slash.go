@@ -106,8 +106,15 @@ func (b *DiscordBot) registerSlashHandlers() *handler.Mux {
 	return r
 }
 
-// isInteractionOwner reports whether the interaction was invoked by the guild owner.
+// isInteractionOwner reports whether the interaction was invoked by the guild owner
+// or a configured discord.admins user ID.
 func (b *DiscordBot) isInteractionOwner(e *handler.CommandEvent) bool {
+	uid := e.User().ID.String()
+	for _, adminID := range b.admins {
+		if strings.TrimSpace(adminID) == uid {
+			return true
+		}
+	}
 	if e.GuildID() == nil {
 		return false
 	}
