@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"VLX_ChatBridge/internal/core/config"
@@ -16,6 +17,7 @@ type Module struct {
 	config     *config.Config
 	controller module.Controller
 	mux        *http.ServeMux
+	mu         sync.Mutex
 	server     *http.Server
 }
 
@@ -32,6 +34,13 @@ func NewModule(cfg *config.Config, ctrl module.Controller, mux *http.ServeMux) *
 func (m *Module) Start() error {
 	log.Println("[Server] Starting module...")
 
+	m.mu.Lock()
+	if m.server != nil {
+		m.mu.Unlock()
+		log.Println("[Server] Already running.")
+		return nil
+	}
+
 	bindAddr := strings.TrimSpace(m.config.Server.BindAddress)
 	if bindAddr == "" {
 		bindAddr = "127.0.0.1"
@@ -44,10 +53,12 @@ func (m *Module) Start() error {
 	// A fresh http.Server per start (over the already-registered mux) makes the
 	// listener safe to bring up and down repeatedly.
 	srv := &http.Server{
-		Addr:    bindAddr + ":" + port,
-		Handler: m.mux,
+		Addr:              bindAddr + ":" + port,
+		Handler:           m.mux,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 	m.server = srv
+	m.mu.Unlock()
 
 	go func(s *http.Server) {
 		log.Printf("[Server] HTTP server listening on %s", s.Addr)
@@ -64,10 +75,15 @@ func (m *Module) Start() error {
 func (m *Module) Stop() error {
 	log.Println("[Server] Stopping module...")
 
-	if m.server != nil {
+	m.mu.Lock()
+	srv := m.server
+	m.server = nil
+	m.mu.Unlock()
+
+	if srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if err := m.server.Shutdown(ctx); err != nil {
+		if err := srv.Shutdown(ctx); err != nil {
 			log.Printf("[Server] HTTP server shutdown error: %v", err)
 		}
 	}

@@ -40,6 +40,7 @@ func main() {
 	origDirector := proxy.Director
 	proxy.Director = func(r *http.Request) {
 		origDirector(r)
+		r.Host = target.Host
 		if backendAuth != "" {
 			r.Header.Set("Authorization", backendAuth)
 		}
