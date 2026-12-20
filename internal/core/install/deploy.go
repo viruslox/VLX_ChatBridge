@@ -100,7 +100,7 @@ func RunDoctor(opts DeployOptions, serviceUser string, isUpdate bool) []Finding 
 			Severity: sev,
 			Area:     "build",
 			Message:  fmt.Sprintf("Backend binary not found at %s", backendBin),
-			Hint:     "Run ./build.sh as a non-root user before running sudo ./deploy",
+			Hint:     "Run ./build.sh as a non-root user before running ./deploy as root",
 		})
 	} else {
 		findings = append(findings, Finding{Severity: SeverityOK, Area: "build", Message: "Backend binary VLX_ChatBridge ready"})
@@ -112,7 +112,7 @@ func RunDoctor(opts DeployOptions, serviceUser string, isUpdate bool) []Finding 
 					findings = append(findings, Finding{
 						Severity: SeverityWarn,
 						Area:     "deps",
-						Message:  "libdave.so not in default loader path (deploy will search sudo user's ~/.local/lib)",
+						Message:  "libdave.so not in default loader path (deploy will search the build user's ~/.local/lib)",
 						Hint:     "Ensure ./build.sh installed libdave into $HOME/.local/lib",
 					})
 				}
@@ -438,7 +438,7 @@ func RunDeploy(opts DeployOptions) error {
 	fmt.Println("====================================================")
 
 	if os.Geteuid() != 0 {
-		return fmt.Errorf("deploy must be run as root (use: sudo ./deploy)")
+		return fmt.Errorf("deploy must be run as root (switch to root with 'su -' and run ./deploy)")
 	}
 
 	isUpdate, existingUser := DetectInstallMode(opts.BaseDir, opts.SystemdDir)
