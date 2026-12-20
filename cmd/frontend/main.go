@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 
 	"VLX_ChatBridge/internal/ui"
 )
@@ -56,7 +57,12 @@ func main() {
 
 	bind := cfg.BindAddr + ":" + cfg.BindPort
 	log.Printf("VLX_ChatBridge frontend listening on %s -> backend %s", bind, backend)
-	if err := http.ListenAndServe(bind, handler); err != nil {
+	srv := &http.Server{
+		Addr:              bind,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("frontend server failed: %v", err)
 	}
 }

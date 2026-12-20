@@ -4,11 +4,9 @@
 package controlapi
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"io"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -18,7 +16,6 @@ import (
 	"time"
 
 	"VLX_ChatBridge/internal/core/config"
-	"VLX_ChatBridge/internal/core/events"
 	"VLX_ChatBridge/internal/core/module"
 	"VLX_ChatBridge/internal/modules/chatflow/audio"
 	"VLX_ChatBridge/internal/modules/chatflow/twitch"
@@ -151,8 +148,9 @@ func New(cfgPath, bindAddr, port, user, pass string, mgr *module.Manager, shutdo
 	mux.HandleFunc("/api/shutdown", s.auth(s.handleShutdown))
 
 	s.httpSrv = &http.Server{
-		Addr:    bindAddr + ":" + port,
-		Handler: mux,
+		Addr:              bindAddr + ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 	return s
 }
@@ -660,52 +658,11 @@ func (s *Server) handleCommandRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cmdData.MediaType == "multi_action" {
-		for _, action := range cmdData.Actions {
-			transport, _ := action["transport"].(string)
-			if transport == "ipc" {
-				action["is_broadcaster"] = true
-				action["command"] = "!" + commandName
-				action["type"] = "ipc_control"
-				if cf != nil {
-					cf.BroadcastOverlay(action)
-				}
-				if outData, err := json.Marshal(action); err == nil {
-					select {
-					case events.ControlBroadcastChan <- outData:
-					default:
-					}
-				}
-			} else if transport == "webhook" {
-				go func(reqData twitch.ActionPayload) {
-					method, _ := reqData["method"].(string)
-					url, _ := reqData["url"].(string)
-					if method == "" || url == "" {
-						return
-					}
-					var reqBody io.Reader
-					if bodyData, ok := reqData["payload"]; ok {
-						jsonBody, _ := json.Marshal(bodyData)
-						reqBody = bytes.NewBuffer(jsonBody)
-					}
-					httpReq, err := http.NewRequest(method, url, reqBody)
-					if err != nil {
-						return
-					}
-					if headers, ok := reqData["headers"].(map[string]interface{}); ok {
-						for k, v := range headers {
-							if valStr, isStr := v.(string); isStr {
-								httpReq.Header.Set(k, valStr)
-							}
-						}
-					}
-					httpReq.Header.Set("Content-Type", "application/json")
-					resp, err := twitch.DoWebhookRequest(httpReq)
-					if err == nil && resp != nil {
-						_ = resp.Body.Close()
-					}
-				}(action)
-			}
+		var overlayFn func(any)
+		if cf != nil {
+			overlayFn = cf.BroadcastOverlay
 		}
+		twitch.ExecuteMultiActions(cmdData.Actions, commandName, true, overlayFn, zap.NewNop())
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "command": commandName, "media_type": cmdData.MediaType})
 		return
 	}

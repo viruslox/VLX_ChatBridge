@@ -1,23 +1,18 @@
 package youtube
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"VLX_ChatBridge/internal/core/config"
-	"VLX_ChatBridge/internal/core/events"
 	"VLX_ChatBridge/internal/modules/chatflow/announcer"
 	"VLX_ChatBridge/internal/modules/chatflow/audio"
-	"path/filepath"
 	"VLX_ChatBridge/internal/modules/chatflow/database"
 	"VLX_ChatBridge/internal/modules/chatflow/twitch"
 	"VLX_ChatBridge/internal/modules/chatflow/websocket"
@@ -433,65 +428,7 @@ func (c *Client) handleCommand(message string, author *youtube.LiveChatMessageAu
 	c.logger.Info("YouTube Command Triggered", zap.String("command", commandName), zap.String("user", author.DisplayName))
 
 	if cmdData.MediaType == "multi_action" {
-		for _, action := range cmdData.Actions {
-			transport, _ := action["transport"].(string)
-
-			if transport == "ipc" {
-				action["is_broadcaster"] = author.IsChatOwner
-				action["command"] = "!" + commandName
-				action["type"] = "ipc_control"
-
-				c.hub.BroadcastJSON(action)
-
-				outData, err := json.Marshal(action)
-				if err == nil {
-					select {
-					case events.ControlBroadcastChan <- outData:
-					default:
-					}
-				}
-
-			} else if transport == "webhook" {
-				go func(reqData twitch.ActionPayload) {
-					method, _ := reqData["method"].(string)
-					url, _ := reqData["url"].(string)
-					if method == "" || url == "" {
-						return
-					}
-
-					var reqBody io.Reader
-					if bodyData, ok := reqData["payload"]; ok {
-						jsonBody, _ := json.Marshal(bodyData)
-						reqBody = bytes.NewBuffer(jsonBody)
-					}
-
-					req, err := http.NewRequest(method, url, reqBody)
-					if err != nil {
-						c.logger.Error("Failed to create multi_action http request", zap.String("command", commandName), zap.Error(err))
-						return
-					}
-
-					if headers, ok := reqData["headers"].(map[string]interface{}); ok {
-						for k, v := range headers {
-							if valStr, isStr := v.(string); isStr {
-								req.Header.Set(k, valStr)
-							}
-						}
-					}
-					
-					req.Header.Set("Content-Type", "application/json")
-
-					resp, err := twitch.DoWebhookRequest(req)
-					if err != nil {
-						c.logger.Error("Failed to execute multi_action http request", zap.String("command", commandName), zap.Error(err))
-						return
-					}
-					defer resp.Body.Close()
-
-					c.logger.Info("Multi-action HTTP request fired", zap.String("command", commandName), zap.String("url", url))
-				}(action)
-			}
-		}
+		twitch.ExecuteMultiActions(cmdData.Actions, commandName, author.IsChatOwner, func(v any) { _ = c.hub.BroadcastJSON(v) }, c.logger)
 		return
 	}
 

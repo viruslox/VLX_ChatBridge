@@ -55,6 +55,96 @@ func DoWebhookRequest(req *http.Request) (*http.Response, error) {
 	return defaultWebhookClient.Do(req)
 }
 
+// ExecuteMultiActions runs a multi_action command's actions sequentially inside a
+// single background goroutine. Each action map is shallow-cloned before enrichment
+// so concurrent invocations never race on shared cached CommandData maps.
+func ExecuteMultiActions(actions []ActionPayload, commandName string, isBroadcaster bool, broadcastOverlay func(any), logger *zap.Logger) {
+	if len(actions) == 0 {
+		return
+	}
+	snapshot := make([]ActionPayload, len(actions))
+	for i, a := range actions {
+		cp := make(ActionPayload, len(a)+3)
+		for k, v := range a {
+			cp[k] = v
+		}
+		snapshot[i] = cp
+	}
+	go ExecuteMultiActionsSync(snapshot, commandName, isBroadcaster, broadcastOverlay, logger)
+}
+
+// ExecuteMultiActionsSync executes a pre-cloned slice of multi_action payloads in
+// deterministic sequential order (IPC broadcasts and HTTP webhooks).
+func ExecuteMultiActionsSync(actions []ActionPayload, commandName string, isBroadcaster bool, broadcastOverlay func(any), logger *zap.Logger) {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	for _, raw := range actions {
+		action := make(ActionPayload, len(raw)+3)
+		for k, v := range raw {
+			action[k] = v
+		}
+		transport, _ := action["transport"].(string)
+
+		switch transport {
+		case "ipc":
+			action["is_broadcaster"] = isBroadcaster
+			action["command"] = "!" + commandName
+			action["type"] = "ipc_control"
+
+			if broadcastOverlay != nil {
+				broadcastOverlay(action)
+			}
+			if outData, err := json.Marshal(action); err == nil {
+				select {
+				case events.ControlBroadcastChan <- outData:
+				default:
+				}
+			}
+
+		case "webhook":
+			method, _ := action["method"].(string)
+			targetURL, _ := action["url"].(string)
+			if method == "" || targetURL == "" {
+				continue
+			}
+
+			var reqBody io.Reader
+			if bodyData, ok := action["payload"]; ok {
+				jsonBody, _ := json.Marshal(bodyData)
+				reqBody = bytes.NewBuffer(jsonBody)
+			}
+
+			req, err := http.NewRequest(method, targetURL, reqBody)
+			if err != nil {
+				logger.Error("Failed to create multi_action http request", zap.String("command", commandName), zap.Error(err))
+				continue
+			}
+
+			if headers, ok := action["headers"].(map[string]interface{}); ok {
+				for k, v := range headers {
+					if valStr, isStr := v.(string); isStr {
+						req.Header.Set(k, valStr)
+					}
+				}
+			}
+			if req.Header.Get("Content-Type") == "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+
+			resp, err := DoWebhookRequest(req)
+			if err != nil {
+				logger.Error("Failed to execute multi_action http request", zap.String("command", commandName), zap.Error(err))
+				continue
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+
+			logger.Info("Multi-action HTTP request fired", zap.String("command", commandName), zap.String("url", targetURL), zap.Int("status", resp.StatusCode))
+		}
+	}
+}
+
 // Permission constants
 const (
 	PermissionEveryone   = "everyone"   // Public/Followers
@@ -764,65 +854,7 @@ func (c *ChatClient) processMediaCommand(commandName string, message twitch.Priv
 	}
 
 	if lookup.cmdData.MediaType == "multi_action" {
-		for _, action := range lookup.cmdData.Actions {
-			transport, _ := action["transport"].(string)
-
-			if transport == "ipc" {
-				action["is_broadcaster"] = isBroadcaster
-				action["command"] = "!" + commandName
-				action["type"] = "ipc_control"
-
-				c.hub.BroadcastJSON(action)
-
-				outData, err := json.Marshal(action)
-				if err == nil {
-					select {
-					case events.ControlBroadcastChan <- outData:
-					default:
-					}
-				}
-
-			} else if transport == "webhook" {
-				go func(reqData ActionPayload) {
-					method, _ := reqData["method"].(string)
-					url, _ := reqData["url"].(string)
-					if method == "" || url == "" {
-						return
-					}
-
-					var reqBody io.Reader
-					if bodyData, ok := reqData["payload"]; ok {
-						jsonBody, _ := json.Marshal(bodyData)
-						reqBody = bytes.NewBuffer(jsonBody)
-					}
-
-					req, err := http.NewRequest(method, url, reqBody)
-					if err != nil {
-						c.logger.Error("Failed to create multi_action http request", zap.String("command", commandName), zap.Error(err))
-						return
-					}
-
-					if headers, ok := reqData["headers"].(map[string]interface{}); ok {
-						for k, v := range headers {
-							if valStr, isStr := v.(string); isStr {
-								req.Header.Set(k, valStr)
-							}
-						}
-					}
-					
-					req.Header.Set("Content-Type", "application/json")
-
-					resp, err := DoWebhookRequest(req)
-					if err != nil {
-						c.logger.Error("Failed to execute multi_action http request", zap.String("command", commandName), zap.Error(err))
-						return
-					}
-					defer resp.Body.Close()
-
-					c.logger.Info("Multi-action HTTP request fired", zap.String("command", commandName), zap.String("url", url))
-				}(action)
-			}
-		}
+		ExecuteMultiActions(lookup.cmdData.Actions, commandName, isBroadcaster, func(v any) { _ = c.hub.BroadcastJSON(v) }, c.logger)
 		return
 	}
 
