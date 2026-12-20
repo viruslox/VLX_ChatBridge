@@ -111,6 +111,15 @@ func finalizeInstallation(etcDir, baseDir, chosenUser string, frontendInstalled 
 		}
 	}
 
+	// Ensure /opt/sockets exists (0770, group frameflow if present) so chatbridge.service
+	// mounts ReadWritePaths=... -/opt/sockets cleanly even on first boot before VisionBridge.
+	if err := os.MkdirAll("/opt/sockets", 0770); err == nil {
+		_ = os.Chmod("/opt/sockets", 0770)
+		if err := exec.Command("getent", "group", "frameflow").Run(); err == nil {
+			_ = exec.Command("chgrp", "frameflow", "/opt/sockets").Run()
+		}
+	}
+
 	installSystemdUnit(
 		"/etc/systemd/system/chatbridge.service",
 		"chatbridge.service",
@@ -168,6 +177,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 
@@ -214,6 +224,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
+SystemCallErrorNumber=EPERM
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources
 

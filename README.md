@@ -58,7 +58,7 @@ flowchart LR
     CB   -- "HTTP Control API :8780" --> PF
     PF   -- "HUD & Map overlays → Z-layer" --> VB
     RMTX -- "WebRTC/WHEP → Z-layer" --> VB
-    CB   -- "IPC /tmp/vlx_control.sock" --> VB
+    CB   -- "IPC /opt/sockets/vlx_control.sock" --> VB
     VB   -- "RTMP 127.0.0.1:1999/streamout" --> VMTX
     VMTX -- "RTMPS" --> TW
     CB   -- "EventSub · Helix · API" --> TW
@@ -141,12 +141,13 @@ ChatBridge follows a **"Build as User, Install as Root"** workflow.
 
 ### 1. Clone and build (as a normal user)
 ```bash
+mkdir -p ~/Projects && cd ~/Projects
 git clone https://github.com/viruslox/VLX_ChatBridge.git
 cd VLX_ChatBridge
 ./build.sh
 ```
 
-`build.sh` automatically checks `pkg-config`, `dave.h`, and `libdave.so` (Discord voice E2EE) against the pinned `LIBDAVE_VERSION` (`v1.1.0`, kept in sync with `go.mod`). If missing, incomplete, or mismatched, it clones or updates `disgoorg/godave` in the parent directory (`../godave`, falling back to `~/.cache/vlx_chatbridge/godave` if the parent directory is not writable) and installs `libdave` into `$HOME/.local` without root privileges. Subsequent builds skip this step automatically and work offline.
+`build.sh` automatically checks `pkg-config`, `dave.h`, and `libdave.so` (Discord voice E2EE) against the pinned `LIBDAVE_VERSION` (`v1.1.0`, kept in sync with `go.mod`). If missing, incomplete, or mismatched, it clones or updates `disgoorg/godave` inside `~/Projects/godave` (falling back to `~/.cache/vlx_chatbridge/godave` if `~/Projects` is not writable) and installs `libdave` into `$HOME/.local` without root privileges. Subsequent builds skip this step automatically and work offline.
 
 Optional flags and environment overrides:
 - `./build.sh --update-libdave` — force a `git pull` and reinstall of `libdave`.
@@ -238,7 +239,7 @@ audio_source:
 # VLX Connector — local IPC to VisionBridge (this side is the WRITER)
 connector:
   ipc_control_out: yes
-  control_socket: "/tmp/vlx_control.sock"
+  control_socket: "/opt/sockets/vlx_control.sock"
 
 announce:
   enable: no

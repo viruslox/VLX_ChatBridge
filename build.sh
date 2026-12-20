@@ -20,7 +20,7 @@ for arg in "$@"; do
             echo "  --no-libdave-auto  Skip automatic godave/libdave installation"
             echo "Environment overrides:"
             echo "  LIBDAVE_VERSION    Pinned libdave version (default: ${LIBDAVE_VERSION})"
-            echo "  GODAVE_DIR         Path to godave checkout (default: <parent-dir>/godave)"
+            echo "  GODAVE_DIR         Path to godave checkout (default: ~/Projects/godave)"
             exit 0
             ;;
         *)
@@ -126,13 +126,12 @@ ensure_libdave() {
 
     local godave_dir="${GODAVE_DIR:-}"
     if [ -z "$godave_dir" ]; then
-        local parent_dir
-        parent_dir="$(dirname "$SCRIPT_DIR")"
-        if [ -w "$parent_dir" ] || { [ -d "$parent_dir/godave" ] && [ -w "$parent_dir/godave" ]; }; then
-            godave_dir="$parent_dir/godave"
+        local projects_dir="${HOME}/Projects"
+        if mkdir -p "$projects_dir" 2>/dev/null && [ -w "$projects_dir" ]; then
+            godave_dir="${projects_dir}/godave"
         else
             godave_dir="${XDG_CACHE_HOME:-$HOME/.cache}/vlx_chatbridge/godave"
-            echo "Note: Parent directory '$parent_dir' is not writable; using fallback '$godave_dir'."
+            echo "Note: Projects directory '$projects_dir' is not writable; using fallback '$godave_dir'."
         fi
     fi
 
