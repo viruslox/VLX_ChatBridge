@@ -11,8 +11,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func findConfigDir() string {
+func findConfigDir(sourceDir string) string {
 	candidates := []string{}
+	if sourceDir != "" {
+		candidates = append(candidates,
+			filepath.Join(sourceDir, "config"),
+			filepath.Join(filepath.Dir(sourceDir), "config"),
+		)
+	}
 	if exePath, err := os.Executable(); err == nil {
 		if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
 			exePath = resolved
@@ -33,9 +39,9 @@ func findConfigDir() string {
 	return "config"
 }
 
-func handleConfigurationFiles(etcDir string) {
+func handleConfigurationFiles(sourceDir, etcDir string) {
 	fmt.Println("Processing configuration templates...")
-	configDir := findConfigDir()
+	configDir := findConfigDir(sourceDir)
 
 	err := filepath.WalkDir(configDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -71,11 +77,13 @@ func handleConfigurationFiles(etcDir string) {
 }
 
 // writeFileAtomic writes data to path via a sibling temp file + atomic rename,
-// preserving existing file permissions when the destination already exists.
+// tightening overly permissive modes down to defaultPerm when upgrading existing files.
 func writeFileAtomic(path string, data []byte, defaultPerm os.FileMode) error {
 	perm := defaultPerm
 	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
+		if narrowed := info.Mode().Perm() & defaultPerm; narrowed != 0 {
+			perm = narrowed
+		}
 	}
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".vlx-cfg-*")

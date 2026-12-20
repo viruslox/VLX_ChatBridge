@@ -554,7 +554,7 @@ func RunDeploy(opts DeployOptions) error {
 	installLibDave(backendSrc, libDir)
 
 	installStaticAssets(filepath.Dir(opts.SourceDir), opts.SourceDir, staticDir)
-	handleConfigurationFiles(etcDir)
+	handleConfigurationFiles(opts.SourceDir, etcDir)
 
 	chosenUser := existingUser
 	if chosenUser == "" {
@@ -567,7 +567,7 @@ func RunDeploy(opts DeployOptions) error {
 		fmt.Printf("Preserving existing service user: %s\n", chosenUser)
 	}
 
-	finalizeInstallation(etcDir, baseDir, chosenUser, frontendInstalled)
+	finalizeInstallation(etcDir, baseDir, opts.SystemdDir, chosenUser, frontendInstalled)
 
 	fmt.Println("\n--- Post-Deploy Verification ---")
 	postFindings := RunDoctor(opts, chosenUser, true)
